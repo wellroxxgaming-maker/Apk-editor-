@@ -1,0 +1,6 @@
+{
+  "name": "ApkForge",
+  "description": "High-performance browser-based APK editor, Unity asset inspector, 3D vehicle/character/interior studio, and streaming archive rebuilder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
