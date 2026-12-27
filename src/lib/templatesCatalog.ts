@@ -11,7 +11,236 @@ function jsonPayload(path: string, obj: unknown, note: string) {
   };
 }
 
+const TRUCK_SPLIT_DASHBOARD_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Truck Cabin Split Dashboard</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+  body { background: #0a0a0c; color: #fff; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header { height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: #141418; border-bottom: 1px solid #27272a; font-size: 13px; }
+  .btns button { background: #27272a; color: #fff; border: 0; padding: 6px 10px; border-radius: 6px; margin-left: 6px; font-size: 12px; cursor: pointer; }
+  .btns button.active { background: #2563eb; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px; min-height: 0; }
+  main.map-only { grid-template-columns: 1fr; }
+  main.map-only .media-pane { display: none; }
+  main.media-only { grid-template-columns: 1fr; }
+  main.media-only .map-pane { display: none; }
+  .pane { border-radius: 10px; overflow: hidden; border: 1px solid #27272a; background: #111; display: flex; flex-direction: column; }
+  .pane-bar { padding: 6px 10px; background: #18181b; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #a1a1aa; }
+  .pane-bar input { flex: 1; background: #09090b; color: #fff; border: 1px solid #27272a; border-radius: 4px; padding: 4px 8px; font-size: 11px; }
+  iframe { width: 100%; flex: 1; border: 0; background: #000; }
+</style>
+</head>
+<body>
+  <header>
+    <strong>Cabin Dashboard — Split Map &amp; Media</strong>
+    <div class="btns">
+      <button id="bSplit" class="active" onclick="setMode('split')">Split</button>
+      <button id="bMap" onclick="setMode('map-only')">Map</button>
+      <button id="bMedia" onclick="setMode('media-only')">YouTube</button>
+    </div>
+  </header>
+  <main id="grid">
+    <section class="pane map-pane">
+      <div class="pane-bar">
+        <span>GPS Map</span>
+        <input id="mapQuery" placeholder="City or coordinates (e.g. Berlin)" />
+        <button onclick="loadMap()" style="background:#2563eb;color:#fff;border:0;padding:4px 8px;border-radius:4px;">Go</button>
+      </div>
+      <iframe id="mapFrame" src="https://www.openstreetmap.org/export/embed.html?bbox=13.2,52.4,13.6,52.6&layer=mapnik" allowfullscreen></iframe>
+    </section>
+    <section class="pane media-pane">
+      <div class="pane-bar">
+        <span>Media</span>
+        <input id="ytUrl" placeholder="Paste YouTube video ID or embed URL" />
+        <button onclick="loadVideo()" style="background:#dc2626;color:#fff;border:0;padding:4px 8px;border-radius:4px;">Play</button>
+      </div>
+      <iframe id="ytFrame" src="https://www.youtube.com/embed/jfKfPfyJRdk?rel=0" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+    </section>
+  </main>
+  <script>
+    function setMode(m) {
+      document.getElementById('grid').className = m === 'split' ? '' : m;
+      document.getElementById('bSplit').className = m === 'split' ? 'active' : '';
+      document.getElementById('bMap').className = m === 'map-only' ? 'active' : '';
+      document.getElementById('bMedia').className = m === 'media-only' ? 'active' : '';
+    }
+    function loadVideo() {
+      var raw = document.getElementById('ytUrl').value.trim();
+      if (!raw) return;
+      var id = raw;
+      var match = raw.match(/(?:v=|youtu\\.be\\/|embed\\/)([A-Za-z0-9_-]{6,})/);
+      if (match) id = match[1];
+      document.getElementById('ytFrame').src = 'https://www.youtube.com/embed/' + encodeURIComponent(id) + '?autoplay=1&rel=0';
+    }
+    function loadMap() {
+      var q = document.getElementById('mapQuery').value.trim();
+      if (!q) return;
+      document.getElementById('mapFrame').src = 'https://www.openstreetmap.org/search?query=' + encodeURIComponent(q);
+    }
+  </script>
+</body>
+</html>
+`;
+
 export const TEMPLATE_LIBRARY: TemplateItem[] = [
+  {
+    id: 'tpl-euro-truck',
+    title: 'Euro Semi Truck Pack',
+    category: 'vehicle',
+    summary: 'Heavy European cab-over semi truck config with roof spoiler, 6-wheel torque, fuel tank, and clearcoat paint.',
+    targetPath: 'assets/config/vehicle_euro_truck.json',
+    studioPreset: {
+      category: 'vehicle',
+      presetId: 'euro_truck',
+      primaryColor: '#1d4ed8',
+      secondaryColor: '#18181b',
+      animation: 'drive',
+    },
+    buildPayload: () =>
+      jsonPayload(
+        'assets/config/vehicle_euro_truck.json',
+        {
+          id: 'euro_semi_truck',
+          type: 'cab_over_semi',
+          horsepower: 540,
+          torqueNm: 2650,
+          maxSpeedKmh: 90,
+          gearCount: 12,
+          wheelRadius: 0.48,
+          fuelTankLiters: 920,
+          hasDashboardWebView: true,
+          dashboardUrl: 'file:///android_asset/webview/truck_dashboard.html',
+          paint: { color: '#1d4ed8', metalness: 0.78, roughness: 0.22 },
+        },
+        'Added Euro Semi Truck configuration',
+      ),
+  },
+  {
+    id: 'tpl-cargo-trailer',
+    title: 'Box Cargo Trailer Pack',
+    category: 'vehicle',
+    summary: 'Tandem-axle European box trailer config with payload weight, hitch offset, and taillight rig.',
+    targetPath: 'assets/config/trailer_box_cargo.json',
+    studioPreset: {
+      category: 'vehicle',
+      presetId: 'cargo_trailer',
+      primaryColor: '#f4f4f5',
+      secondaryColor: '#334155',
+      animation: 'drive',
+    },
+    buildPayload: () =>
+      jsonPayload(
+        'assets/config/trailer_box_cargo.json',
+        {
+          id: 'box_cargo_trailer',
+          lengthMeters: 13.6,
+          payloadTons: 24,
+          axles: 2,
+          wheelRadius: 0.46,
+          hitchOffsetZ: 3.1,
+          bodyColor: '#f4f4f5',
+        },
+        'Added Box Cargo Trailer configuration',
+      ),
+  },
+  {
+    id: 'tpl-webview-dashboard',
+    title: 'Cabin Split-Screen WebView (Map + YouTube)',
+    category: 'config',
+    summary: 'Real working HTML5 split-screen touch dashboard displaying a live GPS map beside a YouTube media player.',
+    targetPath: 'assets/webview/truck_dashboard.html',
+    buildPayload: () => ({
+      path: 'assets/webview/truck_dashboard.html',
+      data: encoder.encode(TRUCK_SPLIT_DASHBOARD_HTML),
+      mimeType: 'text/html',
+      note: 'Added split-screen Map + YouTube cabin dashboard WebView',
+    }),
+  },
+  {
+    id: 'tpl-play-games',
+    title: 'Google Play Games Config',
+    category: 'config',
+    summary: 'Official Play Games Services configuration template (APP_ID, sign-in flags, cloud save & leaderboard slots).',
+    targetPath: 'assets/config/play_games_config.json',
+    buildPayload: () =>
+      jsonPayload(
+        'assets/config/play_games_config.json',
+        {
+          enabled: true,
+          appId: 'YOUR_12_DIGIT_PLAY_GAMES_APP_ID',
+          packageName: 'com.yourstudio.yourgame',
+          features: {
+            autoSignInOnLaunch: true,
+            cloudSaves: true,
+            leaderboards: ['distance_driven_km', 'deliveries_completed'],
+            achievements: ['first_delivery', 'highway_master'],
+          },
+          androidManifestMetaData: {
+            name: 'com.google.android.gms.games.APP_ID',
+            value: '@string/game_services_project_id',
+          },
+          setupNote:
+            'Register your own signing keystore SHA-1 in Google Play Console before official Play Games login will work.',
+        },
+        'Added Google Play Games configuration template',
+      ),
+  },
+  {
+    id: 'tpl-highway-base',
+    title: 'Highway Road Base & Map',
+    category: 'interior',
+    summary: 'Asphalt multi-lane highway slab with concrete guardrails and dashed lane stripes for truck scenes.',
+    targetPath: 'assets/config/base_highway_road.json',
+    studioPreset: {
+      category: 'interior',
+      presetId: 'highway_base',
+      primaryColor: '#3f3f46',
+      secondaryColor: '#facc15',
+      animation: 'none',
+    },
+    buildPayload: () =>
+      jsonPayload(
+        'assets/config/base_highway_road.json',
+        {
+          id: 'highway_base',
+          lanes: 2,
+          widthMeters: 11,
+          segmentLengthMeters: 24,
+          guardrails: true,
+          surfaceGrip: 0.96,
+        },
+        'Added Highway Road Base config',
+      ),
+  },
+  {
+    id: 'tpl-yard-base',
+    title: 'Truck Logistics Yard Base',
+    category: 'interior',
+    summary: 'Wide flat depot ground base with painted parking bays to place multiple trucks and trailers.',
+    targetPath: 'assets/config/base_truck_yard.json',
+    studioPreset: {
+      category: 'interior',
+      presetId: 'asphalt_yard',
+      primaryColor: '#52525b',
+      secondaryColor: '#e4e4e7',
+      animation: 'none',
+    },
+    buildPayload: () =>
+      jsonPayload(
+        'assets/config/base_truck_yard.json',
+        {
+          id: 'truck_yard_base',
+          dimensions: { width: 18, depth: 18 },
+          parkingBays: 6,
+          allowMultipleTrucks: true,
+        },
+        'Added Truck Logistics Yard base layout',
+      ),
+  },
   {
     id: 'tpl-sports-coupe',
     title: 'Apex GT Coupe Pack',
@@ -21,7 +250,7 @@ export const TEMPLATE_LIBRARY: TemplateItem[] = [
     studioPreset: {
       category: 'vehicle',
       presetId: 'sports_coupe',
-      primaryColor: '#1d4ed8',
+      primaryColor: '#dc2626',
       secondaryColor: '#18181b',
       animation: 'drive',
     },
@@ -34,11 +263,8 @@ export const TEMPLATE_LIBRARY: TemplateItem[] = [
           topSpeedKmh: 310,
           acceleration: 9.4,
           handling: 0.92,
-          brakeForce: 1.4,
           massKg: 1360,
-          paint: { color: '#1d4ed8', metalness: 0.85, roughness: 0.16, clearcoat: 1.0 },
-          wheels: { radius: 0.36, suspensionTravel: 0.22, grip: 1.15 },
-          lights: { headlights: true, taillights: true, beamIntensity: 2.0 },
+          paint: { color: '#dc2626', metalness: 0.85, roughness: 0.16, clearcoat: 1.0 },
         },
         'Added Apex GT Coupe vehicle configuration template',
       ),
@@ -47,7 +273,7 @@ export const TEMPLATE_LIBRARY: TemplateItem[] = [
     id: 'tpl-city-bus',
     title: 'Metro Coach Bus Rig',
     category: 'vehicle',
-    summary: 'Multi-window passenger coach configuration with dual axles, roof AC pods, and route LED sign.',
+    summary: 'Multi-window passenger coach configuration with dual axles, roof AC pods, and route sign.',
     targetPath: 'assets/config/vehicle_metro_bus.json',
     studioPreset: {
       category: 'vehicle',
@@ -63,157 +289,36 @@ export const TEMPLATE_LIBRARY: TemplateItem[] = [
           id: 'vehicle_metro_bus',
           type: 'city_bus',
           topSpeedKmh: 112,
-          acceleration: 3.1,
-          handling: 0.64,
           passengerCapacity: 48,
           massKg: 11800,
-          paint: { color: '#f59e0b', metalness: 0.4, roughness: 0.32 },
-          doors: { frontDoorOpenAngle: 75, rearDoorOpenAngle: 75 },
         },
         'Added Metro Coach Bus vehicle setup',
       ),
   },
   {
-    id: 'tpl-offroad-suv',
-    title: 'Highland 4x4 SUV',
-    category: 'vehicle',
-    summary: 'All-terrain suspension template with high ground clearance, roof rack anchor, and spare tire slot.',
-    targetPath: 'assets/config/vehicle_highland_suv.json',
-    studioPreset: {
-      category: 'vehicle',
-      presetId: 'offroad_suv',
-      primaryColor: '#15803d',
-      secondaryColor: '#27272a',
-      animation: 'drive',
-    },
-    buildPayload: () =>
-      jsonPayload(
-        'assets/config/vehicle_highland_suv.json',
-        {
-          id: 'vehicle_highland_suv',
-          type: 'offroad_suv',
-          drivetrain: '4WD',
-          topSpeedKmh: 192,
-          suspensionHeight: 0.42,
-          wheelRadius: 0.44,
-          massKg: 2350,
-          paint: { color: '#15803d', metalness: 0.48, roughness: 0.34 },
-        },
-        'Added Highland 4x4 SUV vehicle config',
-      ),
-  },
-  {
     id: 'tpl-racer-char',
-    title: 'Street Racer Character',
+    title: 'Truck Driver Character',
     category: 'character',
-    summary: 'Articulated humanoid character setup with helmet visor, idle/walk/wave clips, and sprint speeds.',
-    targetPath: 'assets/config/character_racer.json',
+    summary: 'Articulated humanoid driver rig setup with visor helmet, idle/walk/wave clips, and cabin anchor.',
+    targetPath: 'assets/config/character_driver.json',
     studioPreset: {
       category: 'character',
       presetId: 'street_racer',
       primaryColor: '#18181b',
       secondaryColor: '#2563eb',
-      animation: 'walk',
-    },
-    buildPayload: () =>
-      jsonPayload(
-        'assets/config/character_racer.json',
-        {
-          id: 'character_racer',
-          heightMeters: 1.78,
-          skeleton: 'humanoid_v2',
-          walkSpeed: 1.9,
-          sprintSpeed: 6.4,
-          suitColor: '#18181b',
-          visorColor: '#2563eb',
-          animations: ['idle', 'walk', 'wave', 'enter_vehicle'],
-        },
-        'Added Street Racer character rig config',
-      ),
-  },
-  {
-    id: 'tpl-mech-char',
-    title: 'Heavy Mech Unit',
-    category: 'character',
-    summary: 'Armored biped rig descriptor with shoulder pods, sensor visor glow, and heavy footstep pacing.',
-    targetPath: 'assets/config/character_mech.json',
-    studioPreset: {
-      category: 'character',
-      presetId: 'mech_scout',
-      primaryColor: '#e4e4e7',
-      secondaryColor: '#2563eb',
       animation: 'wave',
     },
     buildPayload: () =>
       jsonPayload(
-        'assets/config/character_mech.json',
+        'assets/config/character_driver.json',
         {
-          id: 'character_mech',
-          heightMeters: 2.25,
-          armorRating: 95,
-          walkSpeed: 1.35,
-          primaryColor: '#e4e4e7',
-          visorAccent: '#2563eb',
-          attachments: ['shoulder_pod_left', 'shoulder_pod_right', 'reactor_pack'],
+          id: 'character_driver',
+          heightMeters: 1.78,
+          skeleton: 'humanoid_v2',
+          walkSpeed: 1.9,
+          animations: ['idle', 'walk', 'wave', 'drive_seat'],
         },
-        'Added Heavy Mech Unit character template',
-      ),
-  },
-  {
-    id: 'tpl-loft-interior',
-    title: 'Modern Loft Garage',
-    category: 'interior',
-    summary: 'Clean tiled workshop interior with overhead linear lights, tool workbench, and vehicle showcase bay.',
-    targetPath: 'assets/config/interior_loft_garage.json',
-    studioPreset: {
-      category: 'interior',
-      presetId: 'loft_garage',
-      primaryColor: '#f4f4f5',
-      secondaryColor: '#2563eb',
-      animation: 'none',
-    },
-    buildPayload: () =>
-      jsonPayload(
-        'assets/config/interior_loft_garage.json',
-        {
-          id: 'interior_loft_garage',
-          dimensions: { width: 10, depth: 8, height: 4.2 },
-          floorTileScale: 3,
-          wallColor: '#f4f4f5',
-          lightStripColor: '#2563eb',
-          spawnSlots: [
-            { name: 'main_vehicle', pos: [0, 0, 0.2], rotY: 25 },
-            { name: 'driver_stand', pos: [2.1, 0, 0.9], rotY: -30 },
-          ],
-        },
-        'Added Modern Loft Garage interior layout',
-      ),
-  },
-  {
-    id: 'tpl-showroom-interior',
-    title: 'Night Showroom Stage',
-    category: 'interior',
-    summary: 'Dark architectural turntable stage with glowing perimeter ring and dual spotlight columns.',
-    targetPath: 'assets/config/interior_showroom.json',
-    studioPreset: {
-      category: 'interior',
-      presetId: 'showroom_bay',
-      primaryColor: '#18181b',
-      secondaryColor: '#f59e0b',
-      animation: 'turntable',
-    },
-    buildPayload: () =>
-      jsonPayload(
-        'assets/config/interior_showroom.json',
-        {
-          id: 'interior_showroom',
-          stageRadius: 3.4,
-          turntableRpm: 4.5,
-          wallColor: '#18181b',
-          accentGlowColor: '#f59e0b',
-          lightingPreset: 'showroom',
-        },
-        'Added Night Showroom Stage interior preset',
+        'Added Truck Driver character rig config',
       ),
   },
   {
@@ -233,40 +338,16 @@ export const TEMPLATE_LIBRARY: TemplateItem[] = [
           tracks: [
             { bone: 'LeftLeg', property: 'rotation.x', keyframes: [{ t: 0, v: 0.45 }, { t: 0.6, v: -0.45 }, { t: 1.2, v: 0.45 }] },
             { bone: 'RightLeg', property: 'rotation.x', keyframes: [{ t: 0, v: -0.45 }, { t: 0.6, v: 0.45 }, { t: 1.2, v: -0.45 }] },
-            { bone: 'LeftArm', property: 'rotation.x', keyframes: [{ t: 0, v: -0.38 }, { t: 0.6, v: 0.38 }, { t: 1.2, v: -0.38 }] },
-            { bone: 'RightArm', property: 'rotation.x', keyframes: [{ t: 0, v: 0.38 }, { t: 0.6, v: -0.38 }, { t: 1.2, v: 0.38 }] },
-            { bone: 'Root', property: 'position.y', keyframes: [{ t: 0, v: 0 }, { t: 0.3, v: 0.05 }, { t: 0.6, v: 0 }, { t: 0.9, v: 0.05 }, { t: 1.2, v: 0 }] },
           ],
         },
         'Added Humanoid Walk Cycle keyframe clip',
       ),
   },
   {
-    id: 'tpl-anim-turntable',
-    title: 'Turntable 360 Showcase',
-    category: 'animation',
-    summary: 'Smooth linear 360-degree showcase rotation clip ideal for garages, vehicles, and hero props.',
-    targetPath: 'assets/animations/turntable_360.anim.json',
-    buildPayload: () =>
-      jsonPayload(
-        'assets/animations/turntable_360.anim.json',
-        {
-          clipName: 'turntable_360',
-          durationSeconds: 8.0,
-          loop: true,
-          interpolation: 'linear',
-          tracks: [
-            { bone: 'Root', property: 'rotation.y', keyframes: [{ t: 0, v: 0 }, { t: 4.0, v: 3.14159 }, { t: 8.0, v: 6.28318 }] },
-          ],
-        },
-        'Added Turntable 360 animation clip',
-      ),
-  },
-  {
     id: 'tpl-shader-rim',
-    title: 'Clearcoat Rim GLSL',
+    title: 'Clearcoat Truck Paint GLSL',
     category: 'shader',
-    summary: 'Clean custom GLSL fragment shader with directional lighting, specular highlight, and Fresnel rim.',
+    summary: 'Custom GLSL fragment shader with directional lighting, specular gloss, and Fresnel rim reflection.',
     targetPath: 'assets/shaders/clearcoat_rim.glsl',
     buildPayload: () => ({
       path: 'assets/shaders/clearcoat_rim.glsl',
@@ -298,49 +379,26 @@ void main() {
   },
   {
     id: 'tpl-config-graphics',
-    title: 'Ultra Graphics Preset',
+    title: 'HD Map & Weather Graphics',
     category: 'config',
-    summary: 'High-fidelity render pipeline config with 60/120 FPS targets, crisp shadows, and tone mapping.',
-    targetPath: 'assets/config/graphics_ultra.json',
+    summary: 'Ultra render pipeline preset with 2048px shadows, volumetric fog, rain reflections, and 60/120 FPS targets.',
+    targetPath: 'assets/config/map_graphics_hd.json',
     buildPayload: () =>
       jsonPayload(
-        'assets/config/graphics_ultra.json',
+        'assets/config/map_graphics_hd.json',
         {
-          preset: 'ultra',
-          targetFps: 120,
+          preset: 'ultra_hd',
+          targetFps: 60,
           renderScale: 1.0,
           antiAliasing: 'MSAA_4X',
           shadowResolution: 2048,
-          shadowDistance: 95,
-          textureQuality: 'full',
+          shadowDistance: 120,
+          rainReflections: true,
+          dynamicHeadlights: true,
+          fogDensity: 0.008,
           toneMapping: 'ACESFilmic',
-          exposure: 1.1,
         },
-        'Added Ultra Graphics config preset',
-      ),
-  },
-  {
-    id: 'tpl-config-traffic',
-    title: 'City Traffic Profile',
-    category: 'config',
-    summary: 'Spawn density, AI lane speed, and vehicle pool weighting for open-world urban maps.',
-    targetPath: 'assets/config/traffic_profile.json',
-    buildPayload: () =>
-      jsonPayload(
-        'assets/config/traffic_profile.json',
-        {
-          density: 0.72,
-          maxActiveVehicles: 42,
-          pedestrianDensity: 0.55,
-          speedLimitKmh: 60,
-          poolWeights: {
-            sports_coupe: 0.25,
-            city_bus: 0.15,
-            offroad_suv: 0.35,
-            armored_truck: 0.25,
-          },
-        },
-        'Added City Traffic spawn profile',
+        'Added HD Map & Weather Graphics config',
       ),
   },
 ];

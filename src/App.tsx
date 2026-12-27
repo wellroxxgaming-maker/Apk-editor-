@@ -21,6 +21,7 @@ import { FilesWorkspace } from './components/FilesWorkspace';
 import { Studio3DWorkspace } from './components/Studio3DWorkspace';
 import { TemplatesWorkspace } from './components/TemplatesWorkspace';
 import { BuildWorkspace } from './components/BuildWorkspace';
+import { GuideWorkspace } from './components/GuideWorkspace';
 
 const THEME_KEY = 'apkforge_theme';
 
@@ -176,12 +177,13 @@ export default function App() {
     { id: 'studio3d', label: '3D Studio' },
     { id: 'assets', label: 'Templates' },
     { id: 'build', label: patchCount > 0 ? `Build (${patchCount})` : 'Build' },
+    { id: 'guide', label: 'Guide' },
   ];
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-950 dark:bg-neutral-950 dark:text-neutral-100">
       {/* Strict 3-Zone Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-neutral-200 bg-white px-5 dark:border-neutral-800 dark:bg-neutral-950">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-neutral-200 bg-white px-4 dark:border-neutral-800 dark:bg-neutral-950 md:gap-8 md:px-5">
         {/* Zone 1: Single-line Wordmark */}
         <button
           type="button"
@@ -193,8 +195,8 @@ export default function App() {
           ApkForge
         </button>
 
-        {/* Zone 2: 4 Clean Single-Line Nav Links */}
-        <nav className="flex items-center gap-6 text-sm font-medium">
+        {/* Zone 2: Clean Single-Line Nav Links */}
+        <nav className="flex min-w-0 items-center gap-4 overflow-x-auto text-sm font-medium md:gap-6">
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
             return (
@@ -287,6 +289,8 @@ export default function App() {
           onRevertPatch={handleRevertPatch}
           onClearAllPatches={handleClearAllPatches}
         />
+      ) : activeTab === 'guide' ? (
+        <GuideWorkspace onNavigate={setActiveTab} />
       ) : null}
     </div>
   );

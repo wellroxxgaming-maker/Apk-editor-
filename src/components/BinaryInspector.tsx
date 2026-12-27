@@ -33,6 +33,8 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
   const [editedBytes, setEditedBytes] = useState<Map<number, number>>(() => new Map());
   const [selectedHexOffset, setSelectedHexOffset] = useState<number | null>(null);
   const [hexInputVal, setHexInputVal] = useState('');
+  const [offsetJump, setOffsetJump] = useState('');
+  const [hexSearch, setHexSearch] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
   const pageSize = 256; // 16 rows × 16 bytes per editable hex page
@@ -55,6 +57,8 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
     setHexInputVal('');
     setHexPage(0);
     setStringSearch('');
+    setOffsetJump('');
+    setHexSearch('');
     setNotice(null);
     if (!isPartial && parseAndroidStringPool(bytes)) {
       setView('strings');
@@ -130,6 +134,83 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
 
   const currentByteAt = (offset: number): number =>
     editedBytes.has(offset) ? editedBytes.get(offset)! : bytes[offset];
+
+  const showTempNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 2400);
+  };
+
+  const handleJumpOffset = () => {
+    const raw = offsetJump.trim();
+    if (!raw) return;
+    const target = /^0x/i.test(raw) || /[a-f]/i.test(raw)
+      ? parseInt(raw.replace(/^0x/i, ''), 16)
+      : parseInt(raw, 10);
+    if (!Number.isFinite(target) || target < 0 || target >= bytes.byteLength) {
+      showTempNotice(`Offset out of range (0..0x${(bytes.byteLength - 1).toString(16).toUpperCase()})`);
+      return;
+    }
+    setHexPage(Math.floor(target / pageSize));
+    setSelectedHexOffset(target);
+    setHexInputVal(currentByteAt(target).toString(16).padStart(2, '0').toUpperCase());
+    showTempNotice(`Jumped to 0x${target.toString(16).padStart(6, '0').toUpperCase()}`);
+  };
+
+  const handleHexSearch = () => {
+    const q = hexSearch.trim();
+    if (!q || bytes.byteLength === 0) return;
+
+    // Detect hex pattern (e.g. "4D 5A", "0x504B", "50 4B 03 04") vs ASCII text
+    let needle: number[] = [];
+    const hexClean = q.replace(/^0x/i, '').replace(/\s+/g, '');
+    if (
+      (/^([0-9a-fA-F]{2}\s+)+[0-9a-fA-F]{2}$/.test(q) || /^0x[0-9a-fA-F]{2,}$/i.test(q)) &&
+      hexClean.length >= 2 &&
+      hexClean.length % 2 === 0
+    ) {
+      for (let i = 0; i < hexClean.length; i += 2) {
+        needle.push(parseInt(hexClean.slice(i, i + 2), 16));
+      }
+    } else {
+      const encoded = new TextEncoder().encode(q);
+      needle = Array.from(encoded);
+    }
+
+    if (needle.length === 0 || needle.length > bytes.byteLength) {
+      showTempNotice('Pattern not found');
+      return;
+    }
+
+    const startIdx = selectedHexOffset !== null ? (selectedHexOffset + 1) % bytes.byteLength : 0;
+    const findFrom = (from: number, to: number): number => {
+      const last = Math.min(to, bytes.byteLength - needle.length);
+      for (let i = from; i <= last; i++) {
+        let match = true;
+        for (let j = 0; j < needle.length; j++) {
+          if (currentByteAt(i + j) !== needle[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return i;
+      }
+      return -1;
+    };
+
+    let found = findFrom(startIdx, bytes.byteLength - needle.length);
+    if (found === -1 && startIdx > 0) {
+      found = findFrom(0, startIdx - 1);
+    }
+
+    if (found === -1) {
+      showTempNotice(`No match for "${q}"`);
+      return;
+    }
+    setHexPage(Math.floor(found / pageSize));
+    setSelectedHexOffset(found);
+    setHexInputVal(currentByteAt(found).toString(16).padStart(2, '0').toUpperCase());
+    showTempNotice(`Found at 0x${found.toString(16).padStart(6, '0').toUpperCase()}`);
+  };
 
   const isCompiledXmlOrArsc =
     filePath.toLowerCase().endsWith('.xml') || filePath.toLowerCase().endsWith('resources.arsc');
@@ -386,34 +467,90 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
+            {/* Search & Jump Controls */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+              <div className="flex min-w-[170px] flex-1 items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-neutral-400" />
+                  <input
+                    type="text"
+                    value={hexSearch}
+                    onChange={(e) => setHexSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleHexSearch();
+                    }}
+                    placeholder="Find ASCII or hex (e.g. 50 4B)"
+                    className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pl-8 pr-2 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleHexSearch}
+                  className="rounded-md bg-neutral-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200 whitespace-nowrap"
+                >
+                  Find
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={offsetJump}
+                  onChange={(e) => setOffsetJump(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleJumpOffset();
+                  }}
+                  placeholder="Offset 0x100"
+                  className="w-28 rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+                <button
+                  type="button"
+                  onClick={handleJumpOffset}
+                  className="rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
+                >
+                  Go
+                </button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500">
               <span className="tabular-nums">
                 Offset 0x{pageStart.toString(16).padStart(6, '0').toUpperCase()} — page {safePage + 1} of {totalPages}
               </span>
 
               <div className="flex flex-wrap items-center gap-2">
-                {selectedHexOffset !== null && !isPartial && (
-                  <div className="flex items-center gap-1 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-1 dark:border-neutral-700 dark:bg-neutral-900">
-                    <span className="font-mono text-[11px] text-neutral-500">
-                      0x{selectedHexOffset.toString(16).padStart(6, '0').toUpperCase()}:
+                {selectedHexOffset !== null && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-neutral-200 bg-neutral-50 px-2.5 py-1 dark:border-neutral-700 dark:bg-neutral-900">
+                    <span className="font-mono text-[11px] text-neutral-600 dark:text-neutral-300 tabular-nums">
+                      0x{selectedHexOffset.toString(16).padStart(6, '0').toUpperCase()}
+                      <span className="mx-1.5 text-neutral-300 dark:text-neutral-700">·</span>
+                      Dec {currentByteAt(selectedHexOffset)}
+                      <span className="mx-1.5 text-neutral-300 dark:text-neutral-700">·</span>
+                      &apos;{currentByteAt(selectedHexOffset) >= 32 && currentByteAt(selectedHexOffset) <= 126
+                        ? String.fromCharCode(currentByteAt(selectedHexOffset))
+                        : '.'}&apos;
                     </span>
-                    <input
-                      type="text"
-                      maxLength={2}
-                      value={hexInputVal}
-                      onChange={(e) => setHexInputVal(e.target.value.toUpperCase())}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitHexByte();
-                      }}
-                      className="w-8 rounded border border-neutral-300 bg-white px-1 py-0.5 text-center font-mono text-xs text-neutral-950 focus:border-blue-600 focus:outline-none dark:border-neutral-600 dark:bg-neutral-950 dark:text-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={commitHexByte}
-                      className="rounded bg-neutral-950 px-2 py-0.5 text-[11px] font-medium text-white dark:bg-white dark:text-neutral-950"
-                    >
-                      Set
-                    </button>
+                    {!isPartial && (
+                      <>
+                        <input
+                          type="text"
+                          maxLength={2}
+                          value={hexInputVal}
+                          onChange={(e) => setHexInputVal(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitHexByte();
+                          }}
+                          className="h-7 w-10 rounded border border-neutral-300 bg-white px-1 text-center font-mono text-xs text-neutral-950 focus:border-blue-600 focus:outline-none dark:border-neutral-600 dark:bg-neutral-950 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={commitHexByte}
+                          className="rounded bg-neutral-950 px-2.5 py-1 text-[11px] font-medium text-white dark:bg-white dark:text-neutral-950"
+                        >
+                          Set
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -421,7 +558,7 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
                   <button
                     type="button"
                     onClick={handleApplyHexEdits}
-                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700"
+                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
                   >
                     <Save className="h-3.5 w-3.5" />
                     Apply {editedBytes.size} Byte(s)
@@ -433,7 +570,7 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
                     type="button"
                     disabled={safePage === 0}
                     onClick={() => setHexPage((p) => Math.max(0, p - 1))}
-                    className="rounded border border-neutral-200 px-2.5 py-1 text-neutral-700 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
+                    className="rounded border border-neutral-200 px-3 py-1.5 text-neutral-700 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
                   >
                     Prev
                   </button>
@@ -441,7 +578,7 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
                     type="button"
                     disabled={safePage >= totalPages - 1}
                     onClick={() => setHexPage((p) => Math.min(totalPages - 1, p + 1))}
-                    className="rounded border border-neutral-200 px-2.5 py-1 text-neutral-700 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
+                    className="rounded border border-neutral-200 px-3 py-1.5 text-neutral-700 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
                   >
                     Next
                   </button>
@@ -449,12 +586,12 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-[12px] leading-6 dark:border-neutral-800 dark:bg-neutral-900">
+            <div className="overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-[12px] dark:border-neutral-800 dark:bg-neutral-900">
               {Array.from({ length: Math.ceil((pageEnd - pageStart) / 16) }).map((_, rowIdx) => {
                 const rowStart = pageStart + rowIdx * 16;
                 const rowLen = Math.min(16, pageEnd - rowStart);
                 return (
-                  <div key={rowStart} className="flex items-center gap-3 whitespace-nowrap">
+                  <div key={rowStart} className="mb-1 flex items-center gap-3 whitespace-nowrap">
                     <span className="w-20 shrink-0 text-neutral-400 tabular-nums">
                       {rowStart.toString(16).padStart(8, '0').toUpperCase()}
                     </span>
@@ -462,7 +599,7 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
                       {Array.from({ length: 16 }).map((__, colIdx) => {
                         if (colIdx >= rowLen) {
                           return (
-                            <span key={colIdx} className={`w-5 text-center ${colIdx === 7 ? 'mr-2' : ''}`}>
+                            <span key={colIdx} className={`inline-flex h-7 min-w-[26px] items-center justify-center ${colIdx === 7 ? 'mr-2' : ''}`}>
                               &nbsp;
                             </span>
                           );
@@ -475,12 +612,11 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
                           <button
                             key={colIdx}
                             type="button"
-                            disabled={isPartial}
                             onClick={() => {
                               setSelectedHexOffset(absOffset);
                               setHexInputVal(val.toString(16).padStart(2, '0').toUpperCase());
                             }}
-                            className={`w-5 rounded text-center transition-colors ${colIdx === 7 ? 'mr-2' : ''} ${
+                            className={`inline-flex h-7 min-w-[26px] items-center justify-center rounded px-1 text-center text-[11px] transition-colors ${colIdx === 7 ? 'mr-2' : ''} ${
                               isSel
                                 ? 'bg-blue-600 text-white'
                                 : isMod

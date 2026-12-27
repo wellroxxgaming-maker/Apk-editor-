@@ -8,7 +8,7 @@ export type FileCategory =
   | 'xml-bin'
   | 'binary';
 
-export type WorkspaceTab = 'files' | 'studio3d' | 'assets' | 'build';
+export type WorkspaceTab = 'files' | 'studio3d' | 'assets' | 'build' | 'guide';
 
 export interface ZipEntryMeta {
   path: string;

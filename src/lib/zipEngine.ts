@@ -912,6 +912,44 @@ export async function buildPatchPackZip(patches: Map<string, FilePatch>): Promis
   return new Blob([blob], { type: 'application/zip' });
 }
 
+/**
+ * Exports all entries (or a specific prefix like "assets/" or "res/") from the APK
+ * including any pending edits/additions into a clean downloadable .zip archive.
+ */
+export async function extractFilteredZip(params: {
+  sourceFile: File;
+  sourceEntries: ZipEntryMeta[];
+  patches: Map<string, FilePatch>;
+  prefix?: string;
+  onProgress?: (progress: BuildProgress) => void;
+}): Promise<{ blob: Blob; entryCount: number }> {
+  const { sourceFile, sourceEntries, patches, prefix = '', onProgress } = params;
+  const lowerPrefix = prefix.toLowerCase();
+
+  const filteredSource = lowerPrefix
+    ? sourceEntries.filter((e) => e.path.toLowerCase().startsWith(lowerPrefix))
+    : sourceEntries;
+
+  const filteredPatches = new Map<string, FilePatch>();
+  patches.forEach((p, k) => {
+    if (!lowerPrefix || k.toLowerCase().startsWith(lowerPrefix)) {
+      filteredPatches.set(k, p);
+    }
+  });
+
+  const { blob, entryCount } = await rebuildApkArchive({
+    sourceFile,
+    sourceEntries: filteredSource,
+    patches: filteredPatches,
+    compressNewEntries: false,
+    stripOldSignatures: false,
+    alignEntries: false,
+    onProgress,
+  });
+
+  return { blob: new Blob([blob], { type: 'application/zip' }), entryCount };
+}
+
 export async function createZipFile(
   fileName: string,
   files: Array<{ path: string; data: Uint8Array }>,

@@ -17,10 +17,13 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
   RotateCw,
   Scaling,
   Trash2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   AnimationPreset,
@@ -154,8 +157,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
     controls.minDistance = 2.5;
-    controls.maxDistance = 26;
+    controls.maxDistance = 32;
     controls.maxPolarAngle = Math.PI / 2 - 0.03;
+    controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     controls.update();
 
     // 3-point warm/cool studio rig
@@ -569,18 +576,54 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     api.requestRender();
   }, [lighting]);
 
-  // Keyboard shortcut H to toggle dock
+  // Keyboard shortcuts for desktop/landscape users (G/R/S/H/Space/Delete)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key.toLowerCase() === 'h') setDockOpen((v) => !v);
-      if (e.key.toLowerCase() === 'g') setGizmoMode('translate');
-      if (e.key.toLowerCase() === 'r') setGizmoMode('rotate');
-      if (e.key.toLowerCase() === 's') setGizmoMode('scale');
+      const key = e.key.toLowerCase();
+      if (key === 'h') setDockOpen((v) => !v);
+      else if (key === 'g') setGizmoMode('translate');
+      else if (key === 'r') setGizmoMode('rotate');
+      else if (key === 's') setGizmoMode('scale');
+      else if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        const activeId = selectedIdRef.current;
+        if (activeId) {
+          importedGroupsRef.current.delete(activeId);
+          onChangeObjectsRef.current((prev) => prev.filter((o) => o.id !== activeId));
+          setSelectedId('');
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  const zoomCamera = (factor: number) => {
+    const api = sceneApiRef.current;
+    if (!api) return;
+    const offset = api.camera.position.clone().sub(api.controls.target);
+    const nextLen = THREE.MathUtils.clamp(
+      offset.length() * factor,
+      api.controls.minDistance,
+      api.controls.maxDistance,
+    );
+    offset.setLength(nextLen);
+    api.camera.position.copy(api.controls.target).add(offset);
+    api.controls.update();
+    api.requestRender();
+  };
+
+  const resetCamera = () => {
+    const api = sceneApiRef.current;
+    if (!api) return;
+    api.camera.position.set(9.5, 5.2, 11.2);
+    api.controls.target.set(0, 1.0, 0);
+    api.controls.update();
+    api.requestRender();
+  };
 
   const selectedObj = objects.find((o) => o.id === selectedId) || objects[0] || null;
 
@@ -595,13 +638,21 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     const preset = STUDIO_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     const newId = `obj-${preset.id}-${Date.now().toString(36).slice(-4)}`;
-    const offsetX = preset.category === 'interior' ? 0 : (objects.length % 4) * 1.8 - 1.8;
+    let spawnPos: [number, number, number] = [0, 0, 0];
+    if (preset.category !== 'interior') {
+      const nonBaseCount = objects.filter((o) => o.category !== 'interior').length;
+      const laneIdx = nonBaseCount % 3;
+      const rowIdx = Math.floor(nonBaseCount / 3);
+      const offsetX = Number(((laneIdx - 1) * 3.8).toFixed(2));
+      const offsetZ = Number((preset.id === 'cargo_trailer' ? -3.4 - rowIdx * 2.8 : rowIdx * 3.4).toFixed(2));
+      spawnPos = [offsetX, 0, offsetZ];
+    }
     const newObj: StudioSceneObject = {
       id: newId,
       name: preset.label,
       category: preset.category,
       presetId: preset.id,
-      position: [offsetX, 0, preset.category === 'interior' ? 0 : 0.6],
+      position: spawnPos,
       rotation: [0, 0, 0],
       scale: preset.defaultScale,
       primaryColor: preset.defaultPrimary,
@@ -886,6 +937,31 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 <span className="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
                 <button
                   type="button"
+                  title="Zoom In"
+                  onClick={() => zoomCamera(0.8)}
+                  className="rounded p-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Zoom Out"
+                  onClick={() => zoomCamera(1.25)}
+                  className="rounded p-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Reset Camera View"
+                  onClick={resetCamera}
+                  className="rounded p-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+                <span className="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+                <button
+                  type="button"
                   onClick={() => setPlaying((p) => !p)}
                   className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
                 >
@@ -949,24 +1025,48 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   {/* Quick Add Preset Picker */}
                   <div className="flex flex-1 flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-1">
-                      {(['vehicle', 'character', 'interior', 'prop'] as const).map((cat) => (
+                      <button
+                        type="button"
+                        onClick={() => addPresetToScene('euro_truck')}
+                        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add Truck
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addPresetToScene('cargo_trailer')}
+                        className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[11px] font-medium text-neutral-900 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add Trailer
+                      </button>
+                      <span className="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+                      {(
+                        [
+                          { id: 'vehicle', label: 'Vehicles' },
+                          { id: 'interior', label: 'Bases' },
+                          { id: 'character', label: 'Drivers' },
+                          { id: 'prop', label: 'Props' },
+                        ] as const
+                      ).map((cat) => (
                         <button
-                          key={cat}
+                          key={cat.id}
                           type="button"
-                          onClick={() => setAddCategory(cat)}
-                          className={`rounded px-2 py-0.5 text-[11px] font-medium capitalize ${
-                            addCategory === cat
-                              ? 'bg-blue-600 text-white'
+                          onClick={() => setAddCategory(cat.id)}
+                          className={`rounded px-2 py-1 text-[11px] font-medium ${
+                            addCategory === cat.id
+                              ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
                               : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                           }`}
                         >
-                          {cat}s
+                          {cat.label}
                         </button>
                       ))}
                       <button
                         type="button"
                         onClick={() => glbInputRef.current?.click()}
-                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
+                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
                       >
                         <Upload className="h-3 w-3" />
                         Import .glb/.gltf

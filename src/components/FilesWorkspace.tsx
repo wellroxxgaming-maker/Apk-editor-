@@ -28,6 +28,7 @@ import {
 import {
   classifyFilePath,
   extractEntryBytes,
+  extractFilteredZip,
   formatBytes,
   getDirectory,
   getExtension,
@@ -92,6 +93,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   onOpenIn3D,
 }) => {
   const uploadAssetRef = useRef<HTMLInputElement>(null);
+  const replaceActiveRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState<'all' | FileCategory>('all');
   const [forceHex, setForceHex] = useState(false);
@@ -109,6 +111,8 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   const [textDraft, setTextDraft] = useState('');
   const [textDirty, setTextDirty] = useState(false);
   const [textNotice, setTextNotice] = useState<string | null>(null);
+  const [extractingZip, setExtractingZip] = useState(false);
+  const [extractNotice, setExtractNotice] = useState<string | null>(null);
 
   const allEntries = useMemo(() => {
     const list: Array<ZipEntryMeta & { patchKind?: FilePatch['kind'] }> = [];
@@ -287,10 +291,71 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     }
   };
 
+  const showExtractNotice = (msg: string) => {
+    setExtractNotice(msg);
+    setTimeout(() => setExtractNotice(null), 3200);
+  };
+
+  const handleJumpToEntry = (targetLower: string, label: string) => {
+    const found = allEntries.find((e) => e.path.toLowerCase() === targetLower);
+    if (!found) {
+      showExtractNotice(`${label} not found in this APK`);
+      return;
+    }
+    setFilterCat('all');
+    setSearch('');
+    setForceHex(false);
+    onSelectPath(found.path);
+  };
+
+  const handleExtractBundleZip = async (prefix: string, suffix: string) => {
+    if (extractingZip) return;
+    setExtractingZip(true);
+    setExtractNotice(prefix ? `Packing ${prefix} folder…` : 'Packing full APK contents…');
+    try {
+      const { blob, entryCount } = await extractFilteredZip({
+        sourceFile: archive.file,
+        sourceEntries: archive.entries,
+        patches,
+        prefix,
+      });
+      if (entryCount === 0) {
+        showExtractNotice(prefix ? `No files found under ${prefix}` : 'No entries to extract');
+        return;
+      }
+      const stem = archive.fileName.replace(/\.apk$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const outName = `${stem}-${suffix}.zip`;
+      triggerBlobDownload(blob, outName);
+      showExtractNotice(`Extracted ${entryCount.toLocaleString()} files → ${outName}`);
+    } catch (err) {
+      showExtractNotice(err instanceof Error ? err.message : 'ZIP extraction failed');
+    } finally {
+      setExtractingZip(false);
+    }
+  };
+
+  const handleReplaceActiveFile = async (file: File) => {
+    if (!activeEntry) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    onApplyPatch({
+      path: activeEntry.path,
+      kind: archive.entryMap.has(activeEntry.path) ? 'replaced' : 'added',
+      data: buf,
+      mimeType: file.type || 'application/octet-stream',
+      note: `Replaced ${activeEntry.fileName} with ${file.name}`,
+      updatedAt: Date.now(),
+      originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
+      newSize: buf.byteLength,
+      category: activeEntry.category,
+    });
+    showExtractNotice(`Replaced ${activeEntry.fileName} (${formatBytes(buf.byteLength)})`);
+  };
+
   const handleExportActiveEntry = async () => {
     if (!activeEntry) return;
     if (activePatch?.data) {
       triggerBlobDownload(new Blob([activePatch.data as unknown as BlobPart]), activeEntry.fileName);
+      showExtractNotice(`Extracted ${activeEntry.fileName}`);
       return;
     }
     const orig = archive.entryMap.get(activeEntry.path);
@@ -298,6 +363,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     try {
       const full = await extractEntryBytes(archive.file, orig);
       triggerBlobDownload(new Blob([full as unknown as BlobPart]), activeEntry.fileName);
+      showExtractNotice(`Extracted ${activeEntry.fileName} (${formatBytes(full.byteLength)})`);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to export file.');
     }
@@ -521,13 +587,48 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             />
           </div>
 
-          <div className="flex flex-wrap gap-1">
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleJumpToEntry('androidmanifest.xml', 'AndroidManifest.xml')}
+              className="rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+            >
+              Manifest
+            </button>
+            <button
+              type="button"
+              onClick={() => handleJumpToEntry('resources.arsc', 'resources.arsc')}
+              className="rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+            >
+              Resources
+            </button>
+            <button
+              type="button"
+              disabled={extractingZip}
+              onClick={() => handleExtractBundleZip('', 'extracted')}
+              className="inline-flex items-center justify-center gap-1 rounded-md bg-blue-600 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="h-3 w-3" />
+              Extract All
+            </button>
+            <button
+              type="button"
+              disabled={extractingZip}
+              onClick={() => handleExtractBundleZip('assets/', 'assets')}
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-[11px] font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+            >
+              <Download className="h-3 w-3" />
+              assets/
+            </button>
+          </div>
+
+          <div className="flex flex-nowrap gap-1 overflow-x-auto pb-0.5">
             {CATEGORY_FILTERS.map((cat) => (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => setFilterCat(cat.id)}
-                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                className={`shrink-0 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   filterCat === cat.id
                     ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
                     : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-400 dark:hover:bg-neutral-800'
@@ -682,6 +783,25 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                     </button>
                     <button
                       type="button"
+                      title="Replace this file in place inside the APK"
+                      onClick={() => replaceActiveRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded bg-blue-600/10 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:text-blue-200 whitespace-nowrap"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Replace
+                    </button>
+                    <input
+                      ref={replaceActiveRef}
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleReplaceActiveFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
                       title="Extract file from APK"
                       onClick={handleExportActiveEntry}
                       className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
@@ -725,6 +845,12 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                 )}
               </div>
             </div>
+
+            {extractNotice && (
+              <div className="border-b border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-medium text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300">
+                {extractNotice}
+              </div>
+            )}
 
             <div className="min-h-0 flex-1 overflow-hidden">
               {activePatch?.kind === 'deleted' ? (
