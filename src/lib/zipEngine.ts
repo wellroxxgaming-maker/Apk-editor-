@@ -981,10 +981,13 @@ export async function createZipFile(
 interface ApkForgeNativeBridge {
   isNative: () => boolean;
   beginDownloadSave: (fileName: string, mimeType: string, subFolder: string) => string;
+  beginDownloadSaveAtPath?: (relativeEntryPath: string, mimeType: string, rootFolder: string) => string;
   requestCustomFolderSave: (id: string, fileName: string, mimeType: string) => void;
   writeChunk: (id: string, base64Data: string) => boolean;
   finishSave: (id: string) => string;
+  finishSaveQuiet?: (id: string) => string;
   cancelSave: (id: string) => void;
+  showNativeToast?: (message: string) => void;
 }
 
 function getNativeBridge(): ApkForgeNativeBridge | null {
@@ -1025,6 +1028,7 @@ async function streamBlobToNativeSession(
   bridge: ApkForgeNativeBridge,
   saveId: string,
   blob: Blob,
+  quiet = false,
 ): Promise<string> {
   const CHUNK_SIZE = 512 * 1024; // 512 KB chunks keep Android WebView memory low
   for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
@@ -1039,11 +1043,238 @@ async function streamBlobToNativeSession(
       await new Promise((r) => setTimeout(r, 0));
     }
   }
-  const finished = bridge.finishSave(saveId);
+  const finished =
+    quiet && typeof bridge.finishSaveQuiet === 'function'
+      ? bridge.finishSaveQuiet(saveId)
+      : bridge.finishSave(saveId);
   if (finished.startsWith('ERR:')) {
     throw new Error(finished.slice(4));
   }
   return finished.startsWith('OK:') ? finished.slice(3) : finished;
+}
+
+export interface FolderExtractProgress {
+  current: number;
+  total: number;
+  currentPath: string;
+  bytesWritten: number;
+  failed: number;
+}
+
+export interface FolderExtractResult {
+  mode: 'native-folders' | 'dir-picker' | 'zip-fallback';
+  extractedCount: number;
+  failedCount: number;
+  cancelled: boolean;
+  location: string;
+  fallbackBlob?: Blob;
+  fallbackZipName?: string;
+}
+
+/**
+ * Extracts every APK entry (or entries under `prefix`) into REAL nested subfolders —
+ * never flattened — inside Internal Storage/Download/<ApkForge>/<ApkName>_extracted/...
+ * Streams one file at a time so multi-GB Unity APKs do not run out of phone RAM.
+ */
+export async function extractEntriesToDeviceFolders(params: {
+  sourceFile: File;
+  sourceEntries: ZipEntryMeta[];
+  patches: Map<string, FilePatch>;
+  archiveName: string;
+  prefix?: string;
+  onProgress?: (progress: FolderExtractProgress) => void;
+  shouldCancel?: () => boolean;
+}): Promise<FolderExtractResult> {
+  const {
+    sourceFile,
+    sourceEntries,
+    patches,
+    archiveName,
+    prefix = '',
+    onProgress,
+    shouldCancel,
+  } = params;
+
+  const lowerPrefix = prefix.toLowerCase();
+  const stem = archiveName.replace(/\.(apk|zip)$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_') || 'game';
+  const suffix = prefix
+    ? prefix.replace(/\/+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_')
+    : 'extracted';
+  const extractFolderName = `${stem}_${suffix}`;
+  const baseSubFolder = getDownloadSubfolder();
+  const rootFolder = `${baseSubFolder}/${extractFolderName}`;
+
+  // Build deduplicated ordered list of live (non-deleted) entries matching prefix
+  const entryPaths: string[] = [];
+  const seen = new Set<string>();
+  for (const e of sourceEntries) {
+    if (e.isDirectory) continue;
+    const patch = patches.get(e.path);
+    if (patch?.kind === 'deleted') continue;
+    if (lowerPrefix && !e.path.toLowerCase().startsWith(lowerPrefix)) continue;
+    if (!seen.has(e.path)) {
+      seen.add(e.path);
+      entryPaths.push(e.path);
+    }
+  }
+  patches.forEach((p, key) => {
+    if (p.kind === 'deleted' || !p.data) return;
+    if (lowerPrefix && !key.toLowerCase().startsWith(lowerPrefix)) return;
+    if (!seen.has(key)) {
+      seen.add(key);
+      entryPaths.push(key);
+    }
+  });
+  entryPaths.sort((a, b) => a.localeCompare(b));
+
+  const sourceMap = new Map(sourceEntries.map((e) => [e.path, e]));
+  const total = entryPaths.length;
+
+  const bridge = getNativeBridge();
+  // Path 1: Android Capacitor Native Bridge with nested subfolder support
+  if (bridge && typeof bridge.beginDownloadSaveAtPath === 'function') {
+    let extractedCount = 0;
+    let failedCount = 0;
+    let bytesWritten = 0;
+    let cancelled = false;
+
+    for (let i = 0; i < total; i++) {
+      if (shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+      const relPath = entryPaths[i];
+      onProgress?.({ current: i + 1, total, currentPath: relPath, bytesWritten, failed: failedCount });
+
+      try {
+        const patch = patches.get(relPath);
+        let bytes: Uint8Array;
+        let mime = 'application/octet-stream';
+        if (patch?.data) {
+          bytes = patch.data;
+          mime = patch.mimeType || 'application/octet-stream';
+        } else {
+          const meta = sourceMap.get(relPath);
+          if (!meta) continue;
+          bytes = await extractEntryBytes(sourceFile, meta);
+        }
+
+        const saveId = bridge.beginDownloadSaveAtPath(relPath, mime, rootFolder);
+        if (saveId.startsWith('ERR:')) {
+          failedCount++;
+          continue;
+        }
+        await streamBlobToNativeSession(
+          bridge,
+          saveId,
+          new Blob([bytes as unknown as BlobPart], { type: mime }),
+          true,
+        );
+        extractedCount++;
+        bytesWritten += bytes.byteLength;
+      } catch {
+        failedCount++;
+      }
+
+      if (i % 6 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    const summary = cancelled
+      ? `Cancelled: ${extractedCount}/${total} saved to Downloads/${rootFolder}`
+      : `Extracted ${extractedCount}/${total} files → Downloads/${rootFolder}/`;
+    bridge.showNativeToast?.(summary);
+
+    return {
+      mode: 'native-folders',
+      extractedCount,
+      failedCount,
+      cancelled,
+      location: `Downloads/${rootFolder}/`,
+    };
+  }
+
+  // Path 2: Browser File System Access API (real nested folder picker on Chromium)
+  const win = window as unknown as {
+    showDirectoryPicker?: (opts?: { mode?: 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+  };
+  if (typeof win.showDirectoryPicker === 'function') {
+    const pickedRoot = await win.showDirectoryPicker({ mode: 'readwrite' });
+    const appDir = await pickedRoot.getDirectoryHandle(baseSubFolder, { create: true });
+    const targetRoot = await appDir.getDirectoryHandle(extractFolderName, { create: true });
+
+    let extractedCount = 0;
+    let failedCount = 0;
+    let bytesWritten = 0;
+    let cancelled = false;
+
+    for (let i = 0; i < total; i++) {
+      if (shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+      const relPath = entryPaths[i];
+      onProgress?.({ current: i + 1, total, currentPath: relPath, bytesWritten, failed: failedCount });
+      try {
+        const patch = patches.get(relPath);
+        let bytes: Uint8Array;
+        if (patch?.data) {
+          bytes = patch.data;
+        } else {
+          const meta = sourceMap.get(relPath);
+          if (!meta) continue;
+          bytes = await extractEntryBytes(sourceFile, meta);
+        }
+
+        const segments = relPath
+          .replace(/\\/g, '/')
+          .split('/')
+          .filter((s) => s && s !== '.' && s !== '..');
+        const fname = segments.pop();
+        if (!fname) continue;
+        let dirHandle = targetRoot;
+        for (const seg of segments) {
+          dirHandle = await dirHandle.getDirectoryHandle(seg, { create: true });
+        }
+        const fileHandle = await dirHandle.getFileHandle(fname, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(new Blob([bytes as unknown as BlobPart]));
+        await writable.close();
+        extractedCount++;
+        bytesWritten += bytes.byteLength;
+      } catch {
+        failedCount++;
+      }
+    }
+
+    return {
+      mode: 'dir-picker',
+      extractedCount,
+      failedCount,
+      cancelled,
+      location: `${pickedRoot.name}/${baseSubFolder}/${extractFolderName}/`,
+    };
+  }
+
+  // Path 3: Organized structured ZIP fallback (keeps every nested folder intact!)
+  const { blob, entryCount } = await extractFilteredZip({
+    sourceFile,
+    sourceEntries,
+    patches,
+    prefix,
+  });
+  const outName = `${extractFolderName}.zip`;
+  await saveBlobToDownloadsDirect(blob, outName);
+  return {
+    mode: 'zip-fallback',
+    extractedCount: entryCount,
+    failedCount: 0,
+    cancelled: false,
+    location: `Downloads/${baseSubFolder}/${outName}`,
+    fallbackBlob: blob,
+    fallbackZipName: outName,
+  };
 }
 
 export function triggerBlobDownload(blob: Blob, fileName: string): void {

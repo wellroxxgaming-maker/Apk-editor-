@@ -5,6 +5,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import {
   BedDouble,
   Camera,
@@ -13,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FileJson,
+  FolderArchive,
   Gamepad2,
   Map as MapIcon,
   MonitorPlay,
@@ -24,6 +26,7 @@ import {
   RotateCcw,
   RotateCw,
   Scaling,
+  Search,
   Trash2,
   Upload,
   Volume2,
@@ -37,6 +40,7 @@ import {
   CargoLoadType,
   FilePatch,
   LightingPreset,
+  LoadedArchive,
   StudioAssetCategory,
   StudioSceneObject,
   VehicleCabinConfig,
@@ -47,16 +51,34 @@ import {
   buildProceduralAsset,
   disposeGroup,
 } from '../lib/studioModels';
-import { saveBlobToDownloadsDirect } from '../lib/zipEngine';
+import {
+  classifyFilePath,
+  extractEntryBytes,
+  formatBytes,
+  getFileName,
+  saveBlobToDownloadsDirect,
+} from '../lib/zipEngine';
 
 interface Studio3DWorkspaceProps {
   objects: StudioSceneObject[];
   onChangeObjects: React.Dispatch<React.SetStateAction<StudioSceneObject[]>>;
   onInjectPatch: (patch: FilePatch) => void;
   darkMode: boolean;
+  archive?: LoadedArchive | null;
+  patches?: Map<string, FilePatch>;
+  onOpenFileInEditor?: (path: string) => void;
 }
 
-type DockTab = 'scene' | 'cabin' | 'look' | 'animate' | 'export';
+type DockTab = 'apk' | 'scene' | 'cabin' | 'look' | 'animate' | 'export';
+
+type ApkAssetFilter =
+  | 'all'
+  | 'models'
+  | 'trucks'
+  | 'characters'
+  | 'environment'
+  | 'textures'
+  | 'unity';
 
 interface PendingSyncPrompt {
   sourceName: string;
@@ -129,10 +151,18 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   onChangeObjects,
   onInjectPatch,
   darkMode,
+  archive = null,
+  patches,
+  onOpenFileInEditor,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const glbInputRef = useRef<HTMLInputElement>(null);
   const audioUploadRef = useRef<HTMLInputElement>(null);
+  const apkReplaceInputRef = useRef<HTMLInputElement>(null);
+  const [apkReplaceTarget, setApkReplaceTarget] = useState<string | null>(null);
+  const [apkAssetFilter, setApkAssetFilter] = useState<ApkAssetFilter>('all');
+  const [apkAssetSearch, setApkAssetSearch] = useState('');
+  const [loadingApkAsset, setLoadingApkAsset] = useState(false);
   const importedGroupsRef = useRef<Map<string, THREE.Group>>(new Map());
   const customAudioUrlRef = useRef<string | null>(null);
 
@@ -141,7 +171,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   const [lighting, setLighting] = useState<LightingPreset>(darkMode ? 'showroom' : 'studio');
   const [playing, setPlaying] = useState(true);
   const [dockOpen, setDockOpen] = useState(true);
-  const [dockTab, setDockTab] = useState<DockTab>('scene');
+  const [dockTab, setDockTab] = useState<DockTab>(archive ? 'apk' : 'scene');
   const [addCategory, setAddCategory] = useState<StudioAssetCategory>('vehicle');
   const [toast, setToast] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -1618,6 +1648,225 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     }, 'image/png');
   };
 
+  // Categorize real assets straight from the loaded APK
+  const apkAssetsList = React.useMemo(() => {
+    if (!archive) return [];
+    const seen = new Set<string>();
+    const items: Array<{ path: string; fileName: string; ext: string; size: number; category: string }> = [];
+    for (const e of archive.entries) {
+      if (e.isDirectory) continue;
+      const p = patches?.get(e.path);
+      if (p?.kind === 'deleted') continue;
+      seen.add(e.path);
+      items.push({
+        path: e.path,
+        fileName: e.fileName,
+        ext: e.extension,
+        size: p ? p.newSize : e.uncompressedSize,
+        category: e.category,
+      });
+    }
+    patches?.forEach((p, key) => {
+      if (seen.has(key) || p.kind === 'deleted') return;
+      const ext = key.includes('.') ? key.split('.').pop()?.toLowerCase() || '' : '';
+      items.push({
+        path: key,
+        fileName: getFileName(key),
+        ext,
+        size: p.newSize,
+        category: p.category,
+      });
+    });
+
+    const q = apkAssetSearch.trim().toLowerCase();
+    return items.filter((item) => {
+      const low = item.path.toLowerCase();
+      if (q && !low.includes(q)) return false;
+      if (apkAssetFilter === 'models') {
+        return ['glb', 'gltf', 'obj', 'stl'].includes(item.ext) || item.category === 'model';
+      }
+      if (apkAssetFilter === 'trucks') {
+        return /truck|vehicle|trailer|cab|dash|screen|cockpit|wheel|engine|cargo|car|bus/.test(low);
+      }
+      if (apkAssetFilter === 'characters') {
+        return /char|driver|human|person|npc|avatar|player|pilot|anim/.test(low);
+      }
+      if (apkAssetFilter === 'environment') {
+        return /tree|pine|road|highway|map|terrain|world|sky|grass|building|garage|depot|env|prop/.test(low);
+      }
+      if (apkAssetFilter === 'textures') {
+        return item.category === 'texture' || ['png', 'jpg', 'jpeg', 'webp'].includes(item.ext);
+      }
+      if (apkAssetFilter === 'unity') {
+        return item.category === 'unity';
+      }
+      return (
+        item.category === 'model' ||
+        item.category === 'texture' ||
+        item.category === 'unity' ||
+        item.category === 'text' ||
+        item.category === 'audio'
+      );
+    });
+  }, [archive, patches, apkAssetFilter, apkAssetSearch]);
+
+  const readApkEntryBytes = async (entryPath: string): Promise<Uint8Array | null> => {
+    const patch = patches?.get(entryPath);
+    if (patch?.data) return patch.data;
+    if (!archive) return null;
+    const meta = archive.entryMap.get(entryPath);
+    if (!meta) return null;
+    return extractEntryBytes(archive.file, meta, 32 * 1024 * 1024);
+  };
+
+  const handleLoadModelFromApk = async (entryPath: string) => {
+    const ext = entryPath.split('.').pop()?.toLowerCase() || '';
+    if (!['glb', 'gltf', 'obj'].includes(ext)) {
+      if (onOpenFileInEditor) onOpenFileInEditor(entryPath);
+      return;
+    }
+    setLoadingApkAsset(true);
+    try {
+      const bytes = await readApkEntryBytes(entryPath);
+      if (!bytes) {
+        showToast('Unable to read model from APK');
+        return;
+      }
+      if (ext === 'obj') {
+        const text = new TextDecoder().decode(bytes);
+        const objLoader = new OBJLoader();
+        const objRoot = objLoader.parse(text);
+        const box = new THREE.Box3().setFromObject(objRoot);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+        const normScale = maxDim > 5 ? 3 / maxDim : 1;
+        objRoot.scale.setScalar(normScale);
+        objRoot.position.set(-center.x * normScale, -box.min.y * normScale, -center.z * normScale);
+        const wrap = new THREE.Group();
+        wrap.add(objRoot);
+        const newId = `obj-apk-${Date.now().toString(36).slice(-5)}`;
+        wrap.userData.sceneObjectId = newId;
+        wrap.traverse((c) => {
+          c.userData.sceneObjectId = newId;
+          if (c instanceof THREE.Mesh) {
+            c.castShadow = true;
+            c.receiveShadow = true;
+          }
+        });
+        importedGroupsRef.current.set(newId, wrap);
+        const label = getFileName(entryPath).replace(/\.obj$/i, '');
+        onChangeObjects((prev) => [
+          ...prev,
+          {
+            id: newId,
+            name: `${label} (APK)`,
+            category: 'prop',
+            presetId: 'custom_glb',
+            position: [0, 0, 0.8],
+            rotation: [0, 0, 0],
+            scale: 1,
+            primaryColor: '#ffffff',
+            secondaryColor: '#2563eb',
+            roughness: 0.45,
+            metalness: 0.25,
+            emissiveIntensity: 0.5,
+            animation: 'none',
+            animationSpeed: 1,
+            animationAmplitude: 1,
+            visible: true,
+          },
+        ]);
+        setSelectedId(newId);
+        showToast(`Loaded real APK model: ${getFileName(entryPath)}`);
+      } else {
+        const fakeFile = new File([bytes as unknown as BlobPart], getFileName(entryPath));
+        await handleImportGlbFile(fakeFile);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed loading model from APK');
+    } finally {
+      setLoadingApkAsset(false);
+    }
+  };
+
+  const handleApplyApkTextureToSelected = async (entryPath: string) => {
+    const api = sceneApiRef.current;
+    if (!api || !selectedObj) {
+      showToast('Select a 3D object first (truck, trailer, character, or prop)');
+      return;
+    }
+    const grp = api.assetMap.get(selectedObj.id);
+    if (!grp) return;
+    setLoadingApkAsset(true);
+    try {
+      const bytes = await readApkEntryBytes(entryPath);
+      if (!bytes) return;
+      const ext = entryPath.split('.').pop()?.toLowerCase() || 'png';
+      const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+      const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: mime }));
+      const loader = new THREE.TextureLoader();
+      loader.load(
+        url,
+        (tex) => {
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = Math.max(1, api.maxAnisotropy);
+          let applied = 0;
+          grp.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              mats.forEach((m) => {
+                if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+                  if (m.opacity > 0.65 && child.userData.animRole !== 'beacon') {
+                    m.map = tex;
+                    m.needsUpdate = true;
+                    applied++;
+                  }
+                }
+              });
+            }
+          });
+          URL.revokeObjectURL(url);
+          api.requestRender();
+          showToast(`Applied APK skin ${getFileName(entryPath)} to ${selectedObj.name} (${applied} surfaces)`);
+        },
+        undefined,
+        () => {
+          URL.revokeObjectURL(url);
+          showToast('Format not supported for live 3D wrap (use PNG/JPG/WebP)');
+        },
+      );
+    } finally {
+      setLoadingApkAsset(false);
+    }
+  };
+
+  const handleReplaceApkEntryFrom3D = async (entryPath: string, file: File) => {
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (buf.byteLength === 0) {
+        showToast('Selected file is empty');
+        return;
+      }
+      onInjectPatch({
+        path: entryPath,
+        kind: archive?.entryMap.has(entryPath) ? 'replaced' : 'added',
+        data: buf,
+        mimeType: file.type || 'application/octet-stream',
+        note: `Replaced ${getFileName(entryPath)} from 3D Studio`,
+        updatedAt: Date.now(),
+        originalSize: archive?.entryMap.get(entryPath)?.uncompressedSize,
+        newSize: buf.byteLength,
+        category: classifyFilePath(entryPath),
+      });
+      showToast(`Replaced ${getFileName(entryPath)} (${formatBytes(buf.byteLength)})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to replace file');
+    }
+  };
+
   const filteredPresets = STUDIO_PRESETS.filter((p) => p.category === addCategory);
   const cabinTarget =
     selectedObj && (selectedObj.category === 'vehicle' || selectedObj.presetId === 'cabin_screen')
@@ -1706,6 +1955,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               <div className="flex items-center gap-1 overflow-x-auto">
                 {(
                   [
+                    { id: 'apk', label: archive ? `From APK (${apkAssetsList.length})` : 'From APK' },
                     { id: 'scene', label: 'Scene' },
                     { id: 'cabin', label: 'Cabin & Controls' },
                     { id: 'look', label: 'Materials' },
@@ -1822,7 +2072,149 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             </div>
 
             {/* Dock Body */}
-            <div className="max-h-36 overflow-y-auto px-3 py-2.5 text-xs sm:max-h-44">
+            <div className="max-h-40 overflow-y-auto px-3 py-2.5 text-xs sm:max-h-48">
+              <input
+                ref={apkReplaceInputRef}
+                type="file"
+                accept="*/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f && apkReplaceTarget) {
+                    handleReplaceApkEntryFrom3D(apkReplaceTarget, f);
+                  }
+                  setApkReplaceTarget(null);
+                  e.target.value = '';
+                }}
+              />
+
+              {dockTab === 'apk' && (
+                <div className="space-y-2">
+                  {!archive ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-neutral-300 bg-neutral-50 px-3 py-3 text-xs text-neutral-600 dark:border-neutral-700 dark:bg-neutral-900/50 dark:text-neutral-300">
+                      <span>
+                        Import your game APK first to browse real trucks, skins, trees, audio, Unity bundles &amp; 3D models here.
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="relative min-w-[140px] flex-1">
+                          <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-neutral-400" />
+                          <input
+                            type="text"
+                            value={apkAssetSearch}
+                            onChange={(e) => setApkAssetSearch(e.target.value)}
+                            placeholder={`Search ${archive.fileName}…`}
+                            className="w-full rounded border border-neutral-200 bg-white py-1 pl-7 pr-2 text-[11px] text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                          />
+                        </div>
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            { id: 'models', label: '3D Models' },
+                            { id: 'trucks', label: 'Trucks/Cab' },
+                            { id: 'characters', label: 'Characters' },
+                            { id: 'environment', label: 'Trees/Map' },
+                            { id: 'textures', label: 'Skins/UI' },
+                            { id: 'unity', label: 'Unity Data' },
+                          ] as Array<{ id: ApkAssetFilter; label: string }>
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setApkAssetFilter(f.id)}
+                            className={`rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                              apkAssetFilter === f.id
+                                ? 'bg-blue-600 text-white'
+                                : 'border border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2.5 py-1 text-[10px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/60 dark:text-neutral-400">
+                        <FolderArchive className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <span>
+                          Loaded from <strong>{archive.fileName}</strong>: Open <strong>.glb/.gltf/.obj</strong> models directly, wrap real <strong>PNG/JPG/WebP</strong> skins onto the selected 3D object, or inspect/replace compiled Unity bundles (closed IL2CPP/UnityFS meshes require Unity Editor/PC tools to decompile).
+                        </span>
+                      </div>
+
+                      {apkAssetsList.length === 0 ? (
+                        <p className="py-3 text-center text-[11px] text-neutral-500">
+                          No matching files in this category. Try &ldquo;All&rdquo; or &ldquo;Unity Data&rdquo;.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                          {apkAssetsList.slice(0, 60).map((item) => {
+                            const isModel = ['glb', 'gltf', 'obj'].includes(item.ext);
+                            const isImg = ['png', 'jpg', 'jpeg', 'webp'].includes(item.ext);
+                            return (
+                              <div
+                                key={item.path}
+                                className="flex items-center justify-between gap-2 rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-neutral-800 dark:bg-neutral-900/70"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-semibold text-neutral-900 dark:text-neutral-100">
+                                    {item.fileName}
+                                  </div>
+                                  <div className="truncate text-[10px] text-neutral-400">
+                                    {formatBytes(item.size)} · {item.path}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {isModel && (
+                                    <button
+                                      type="button"
+                                      disabled={loadingApkAsset}
+                                      onClick={() => handleLoadModelFromApk(item.path)}
+                                      className="rounded bg-blue-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                      Load 3D
+                                    </button>
+                                  )}
+                                  {isImg && (
+                                    <button
+                                      type="button"
+                                      disabled={loadingApkAsset}
+                                      onClick={() => handleApplyApkTextureToSelected(item.path)}
+                                      className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      Apply Skin
+                                    </button>
+                                  )}
+                                  {onOpenFileInEditor && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenFileInEditor(item.path)}
+                                      className="rounded border border-neutral-300 px-1.5 py-0.5 text-[10px] font-medium text-neutral-700 hover:border-blue-500 dark:border-neutral-700 dark:text-neutral-300"
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setApkReplaceTarget(item.path);
+                                      apkReplaceInputRef.current?.click();
+                                    }}
+                                    className="rounded border border-neutral-300 px-1.5 py-0.5 text-[10px] font-medium text-neutral-700 hover:border-blue-500 dark:border-neutral-700 dark:text-neutral-300"
+                                  >
+                                    Replace
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
               {dockTab === 'scene' && (
                 <div className="flex flex-col gap-2.5 md:flex-row md:items-start md:justify-between">
                   <div className="flex flex-wrap gap-1 md:max-w-[42%]">

@@ -162,6 +162,30 @@ public class MainActivity extends BridgeActivity {
         runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
     }
 
+    private String sanitizeSegment(String seg, String fallback) {
+        if (seg == null) return fallback;
+        String clean = seg.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) return fallback;
+        return clean;
+    }
+
+    private String sanitizeRelativeDir(String rawDir) {
+        if (rawDir == null || rawDir.trim().isEmpty()) return "";
+        String normalized = rawDir.replace('\\\\', '/');
+        String[] parts = normalized.split("/");
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.trim().isEmpty() || ".".equals(p.trim()) || "..".equals(p.trim())) {
+                continue;
+            }
+            String safe = p.trim().replaceAll("[^a-zA-Z0-9._ -]", "_");
+            if (safe.isEmpty()) continue;
+            if (sb.length() > 0) sb.append("/");
+            sb.append(safe);
+        }
+        return sb.toString();
+    }
+
     public class ApkForgeNativeBridge {
         @JavascriptInterface
         public boolean isNative() {
@@ -169,42 +193,83 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void showNativeToast(String message) {
+            if (message != null && !message.isEmpty()) {
+                showToast(message);
+            }
+        }
+
+        @JavascriptInterface
         public String beginDownloadSave(String fileName, String mimeType, String subFolder) {
             try {
-                String cleanName = (fileName == null || fileName.isEmpty()) ? "apkforge_export.bin" : fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
-                String cleanFolder = (subFolder == null || subFolder.isEmpty()) ? "ApkForge" : subFolder.replaceAll("[^a-zA-Z0-9_-]", "");
+                String cleanName = sanitizeSegment(fileName, "apkforge_export.bin");
+                String cleanFolder = sanitizeRelativeDir(subFolder);
                 if (cleanFolder.isEmpty()) cleanFolder = "ApkForge";
                 String safeMime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
 
-                String id = UUID.randomUUID().toString();
-                SaveSession s = new SaveSession();
-                s.displayName = cleanName;
-                s.subFolder = cleanFolder;
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Downloads.DISPLAY_NAME, cleanName);
-                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + cleanFolder);
-                    values.put(MediaStore.Downloads.IS_PENDING, 1);
-
-                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                    if (uri == null) return "ERR:Could not create file in Downloads";
-                    s.mediaUri = uri;
-                    s.out = getContentResolver().openOutputStream(uri);
-                } else {
-                    File dlDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), cleanFolder);
-                    if (!dlDir.exists()) dlDir.mkdirs();
-                    File target = new File(dlDir, cleanName);
-                    s.legacyFile = target;
-                    s.out = new FileOutputStream(target);
-                }
-
-                sessions.put(id, s);
-                return id;
+                return openDownloadSession(cleanFolder, cleanName, safeMime);
             } catch (Exception e) {
                 return "ERR:" + e.getMessage();
             }
+        }
+
+        /**
+         * Preserves full nested folder structure inside Download/<rootFolder>/<relativeEntryPath>.
+         * Example: rootFolder = "ApkForge/MyGame_extracted", relativeEntryPath = "assets/bin/Data/sharedassets0.assets"
+         * Writes directly to: Internal Storage/Download/ApkForge/MyGame_extracted/assets/bin/Data/sharedassets0.assets
+         */
+        @JavascriptInterface
+        public String beginDownloadSaveAtPath(String relativeEntryPath, String mimeType, String rootFolder) {
+            try {
+                if (relativeEntryPath == null || relativeEntryPath.trim().isEmpty()) {
+                    return "ERR:Empty path";
+                }
+                String norm = relativeEntryPath.replace('\\\\', '/');
+                while (norm.startsWith("/")) norm = norm.substring(1);
+                int lastSlash = norm.lastIndexOf('/');
+                String rawDir = lastSlash >= 0 ? norm.substring(0, lastSlash) : "";
+                String rawFile = lastSlash >= 0 ? norm.substring(lastSlash + 1) : norm;
+
+                String safeRoot = sanitizeRelativeDir(rootFolder);
+                if (safeRoot.isEmpty()) safeRoot = "ApkForge";
+                String safeDir = sanitizeRelativeDir(rawDir);
+                String fullRelFolder = safeDir.isEmpty() ? safeRoot : safeRoot + "/" + safeDir;
+                String cleanName = sanitizeSegment(rawFile, "file.bin");
+                String safeMime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
+
+                return openDownloadSession(fullRelFolder, cleanName, safeMime);
+            } catch (Exception e) {
+                return "ERR:" + e.getMessage();
+            }
+        }
+
+        private String openDownloadSession(String fullRelFolder, String cleanName, String safeMime) throws Exception {
+            String id = UUID.randomUUID().toString();
+            SaveSession s = new SaveSession();
+            s.displayName = cleanName;
+            s.subFolder = fullRelFolder;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, cleanName);
+                values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + fullRelFolder);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) return "ERR:Could not create file in Downloads/" + fullRelFolder;
+                s.mediaUri = uri;
+                s.out = getContentResolver().openOutputStream(uri);
+            } else {
+                File dlDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fullRelFolder);
+                if (!dlDir.exists()) dlDir.mkdirs();
+                File target = new File(dlDir, cleanName);
+                s.legacyFile = target;
+                s.out = new FileOutputStream(target);
+            }
+
+            sessions.put(id, s);
+            return id;
         }
 
         @JavascriptInterface
@@ -238,6 +303,15 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String finishSave(String id) {
+            return finishSaveInternal(id, true);
+        }
+
+        @JavascriptInterface
+        public String finishSaveQuiet(String id) {
+            return finishSaveInternal(id, false);
+        }
+
+        private String finishSaveInternal(String id, boolean withToast) {
             SaveSession s = sessions.remove(id);
             if (s == null) return "ERR:Session missing";
             try {
@@ -265,7 +339,9 @@ public class MainActivity extends BridgeActivity {
                 String loc = "Selected Folder".equals(s.subFolder)
                     ? "Saved to chosen folder"
                     : "Downloads/" + s.subFolder + "/" + s.displayName;
-                showToast("Saved: " + loc);
+                if (withToast) {
+                    showToast("Saved: " + loc);
+                }
                 return "OK:" + loc;
             } catch (Exception e) {
                 return "ERR:" + e.getMessage();

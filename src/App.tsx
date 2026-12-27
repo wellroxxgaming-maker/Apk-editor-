@@ -403,6 +403,12 @@ export default function App() {
           onChangeObjects={setSceneObjects}
           onInjectPatch={handleApplyPatch}
           darkMode={darkMode}
+          archive={archive}
+          patches={patches}
+          onOpenFileInEditor={(path) => {
+            setSelectedPath(path);
+            setActiveTab('files');
+          }}
         />
       ) : activeTab === 'assets' ? (
         <TemplatesWorkspace
@@ -461,8 +467,8 @@ export default function App() {
                   Android Downloads Subfolder
                 </label>
                 <p className="text-[11px] text-neutral-500">
-                  Files exported inside the Android APK save directly into{' '}
-                  <span className="font-mono">Internal Storage/Download/{downloadFolder || 'ApkForge'}/</span>.
+                  Exports &amp; Extract All save into organized real subfolders under{' '}
+                  <span className="font-mono">Internal Storage/Download/{downloadFolder || 'ApkForge'}/&lt;GameName&gt;_extracted/</span>.
                 </p>
                 <input
                   type="text"

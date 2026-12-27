@@ -42,9 +42,9 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'മുകളിലെ Import APK ബട്ടൺ വഴി എത്ര വലിയ .apk ഫയലും തുറക്കാം. സ്ട്രീമിംഗ് റീഡർ ഉപയോഗിക്കുന്നതുകൊണ്ട് ഫോണിന്റെ RAM നിറയാതെ തന്നെ ഫയലുകൾ ലിസ്റ്റ് ചെയ്യും.',
       },
       {
-        heading: 'Extract All / Extract assets/',
+        heading: 'Folder Browser & Extract All Folders',
         detail:
-          'Files ടാബിലെ ഇടതുവശത്തെ Extract All ബട്ടൺ അമർത്തിയാൽ APK-യിലെ മുഴുവൻ ഫയലുകളും (നിങ്ങൾ എഡിറ്റ് ചെയ്ത മാറ്റങ്ങൾ സഹിതം) ഒരൊറ്റ .zip ആയി ഡൗൺലോഡ് ചെയ്യാം. assets/ മാത്രം വേണമെങ്കിൽ assets/ ബട്ടൺ ഉപയോഗിക്കുക.',
+          'Files ടാബിൽ Folders / All ടോഗിളും ബ്രെഡ്‌ക്രംബ്സും ഉപയോഗിച്ച് assets/, res/, lib/ പോലുള്ള യഥാർത്ഥ ഫോൾഡറുകൾ തുറന്നു കാണാം. Extract All Folders അമർത്തുമ്പോൾ ഓരോ ഫയലും ചിതറാതെ Internal Storage / Download / ApkForge / <Game>_extracted / <exact/folders>/ ആയി പ്രത്യേക ഫോൾഡറുകളിലായി ഓട്ടോമാറ്റിക്കായി സേവ് ആകും.',
       },
       {
         heading: 'Texture Photos Gallery & APK Structure Map',
@@ -118,9 +118,9 @@ const GUIDE_SECTIONS: GuideSection[] = [
     actionLabel: 'Open 3D Studio',
     points: [
       {
-        heading: 'Full 3D World Map & Truck Interior Cab View',
+        heading: 'From APK Assets (Models, Truck Skins, Trees & Unity Data)',
         detail:
-          'മുകളിലെ Full Map അമർത്തിയാൽ മുഴുവൻ 3D റോഡും ഡിപ്പോയും കാണാം. Cab View അമർത്തിയാൽ ട്രക്കിന്റെ ചില്ലിന് അകത്തുള്ള സ്റ്റിയറിങ്, ഡാഷ്‌ബോർഡ് Map+YouTube സ്ക്രീൻ, പിൻവശത്തെ ബെഡ് എന്നിവ അടുത്ത് കാണാം.',
+          '3D Studio-യിലെ From APK ടാബിൽ നിങ്ങൾ ഇംപോർട്ട് ചെയ്ത ഗെയിം APK-യിലെ യഥാർത്ഥ .glb/.gltf/.obj മോഡലുകളും PNG/JPG/WebP സ്കിനുകളും Unity ബണ്ടിലുകളും കാണാം. ഏത് സ്കിനും തിരഞ്ഞെടുത്ത 3D ട്രക്കിൽ നേരിട്ട് അപ്ലൈ ചെയ്യാനും Replace ചെയ്യാനും കഴിയും.',
       },
       {
         heading: 'Sleeping Areas & Lie Down Character Pose',

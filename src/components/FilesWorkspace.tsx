@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Box,
+  ChevronRight,
   Code2,
   Copy,
   Download,
@@ -9,6 +10,7 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  FolderOpen,
   FolderTree,
   Image as ImageIcon,
   Layers,
@@ -30,7 +32,9 @@ import {
   ZipEntryMeta,
 } from '../types/workspace';
 import {
+  FolderExtractProgress,
   classifyFilePath,
+  extractEntriesToDeviceFolders,
   extractEntryBytes,
   extractFilteredZip,
   formatBytes,
@@ -127,6 +131,8 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   const [replaceTextureTargetPath, setReplaceTextureTargetPath] = useState<string | null>(null);
 
   const [mainMode, setMainMode] = useState<MainViewMode>('files');
+  const [browseMode, setBrowseMode] = useState<'folders' | 'flat'>('folders');
+  const [currentDir, setCurrentDir] = useState('');
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState<'all' | FileCategory>('all');
   const [forceHex, setForceHex] = useState(false);
@@ -145,6 +151,8 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   const [textDirty, setTextDirty] = useState(false);
   const [textNotice, setTextNotice] = useState<string | null>(null);
   const [extractingZip, setExtractingZip] = useState(false);
+  const [extractProgress, setExtractProgress] = useState<FolderExtractProgress | null>(null);
+  const cancelExtractRef = useRef(false);
   const [extractNotice, setExtractNotice] = useState<string | null>(null);
   const [lastExportedBlob, setLastExportedBlob] = useState<{ blob: Blob; fileName: string } | null>(null);
 
@@ -211,6 +219,45 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       return true;
     });
   }, [allEntries, filterCat, search]);
+
+  // Real drill-down folder view for currentDir (groups subfolders & direct files cleanly)
+  const folderView = useMemo(() => {
+    const prefix = currentDir ? `${currentDir}/` : '';
+    const subFolders = new Map<string, { name: string; fullPath: string; count: number; bytes: number }>();
+    const directFiles: typeof filteredEntries = [];
+
+    for (const e of filteredEntries) {
+      if (prefix && !e.path.startsWith(prefix)) continue;
+      const rest = prefix ? e.path.slice(prefix.length) : e.path;
+      const slash = rest.indexOf('/');
+      if (slash >= 0) {
+        const name = rest.slice(0, slash);
+        const fullPath = prefix + name;
+        const cur = subFolders.get(name) || { name, fullPath, count: 0, bytes: 0 };
+        if (e.patchKind !== 'deleted') {
+          cur.count++;
+          cur.bytes += e.uncompressedSize;
+        }
+        subFolders.set(name, cur);
+      } else {
+        directFiles.push(e);
+      }
+    }
+
+    return {
+      folders: Array.from(subFolders.values()).sort((a, b) => a.name.localeCompare(b.name)),
+      files: directFiles,
+    };
+  }, [filteredEntries, currentDir]);
+
+  const breadcrumbs = useMemo(() => {
+    if (!currentDir) return [] as Array<{ label: string; path: string }>;
+    const parts = currentDir.split('/').filter(Boolean);
+    return parts.map((part, idx) => ({
+      label: part,
+      path: parts.slice(0, idx + 1).join('/'),
+    }));
+  }, [currentDir]);
 
   const textureEntries = useMemo(() => {
     const q = gallerySearch.trim().toLowerCase();
@@ -280,6 +327,11 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   useEffect(() => {
     setForceHex(false);
   }, [activeEntry?.path]);
+
+  // Reset folder path when switching to a newly imported APK
+  useEffect(() => {
+    setCurrentDir('');
+  }, [archive]);
 
   // Cleanup generated thumbnail object URLs on unmount / archive change
   useEffect(() => {
@@ -460,6 +512,44 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     setSearch('');
     setForceHex(false);
     handleSelectEntryAndOpen(found.path);
+  };
+
+  const handleExtractFolders = async (prefix = '') => {
+    if (extractingZip) return;
+    cancelExtractRef.current = false;
+    setExtractingZip(true);
+    setLastExportedBlob(null);
+    setExtractProgress({ current: 0, total: 0, currentPath: prefix || 'Scanning APK…', bytesWritten: 0, failed: 0 });
+    try {
+      const result = await extractEntriesToDeviceFolders({
+        sourceFile: archive.file,
+        sourceEntries: archive.entries,
+        patches,
+        archiveName: archive.fileName,
+        prefix,
+        onProgress: (prog) => setExtractProgress(prog),
+        shouldCancel: () => cancelExtractRef.current,
+      });
+      if (result.mode === 'zip-fallback' && result.fallbackBlob && result.fallbackZipName) {
+        showExtractNotice(
+          `Saved ${result.extractedCount.toLocaleString()} organized files (.zip keeps all folders) → ${result.location}`,
+          { blob: result.fallbackBlob, fileName: result.fallbackZipName },
+        );
+      } else {
+        const errNote = result.failedCount > 0 ? ` (${result.failedCount} skipped)` : '';
+        const cancelNote = result.cancelled ? 'Cancelled · ' : '';
+        showExtractNotice(
+          `${cancelNote}Extracted ${result.extractedCount.toLocaleString()} files into folders${errNote} → ${result.location}`,
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        showExtractNotice(err instanceof Error ? err.message : 'Folder extraction failed');
+      }
+    } finally {
+      setExtractingZip(false);
+      setExtractProgress(null);
+    }
   };
 
   const handleExtractBundleZip = async (prefix: string, suffix: string) => {
@@ -874,16 +964,27 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
           <button
             type="button"
             disabled={extractingZip}
-            onClick={() => handleExtractBundleZip('', 'extracted')}
-            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+            title="Extract EVERY file into organized real subfolders under Download/ApkForge/"
+            onClick={() => handleExtractFolders('')}
+            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
           >
             <Download className="h-3 w-3" />
-            Extract All
+            Extract All Folders
           </button>
           <button
             type="button"
             disabled={extractingZip}
-            onClick={() => handleExtractBundleZip('assets/', 'assets')}
+            title="Export full APK contents as one structured .zip archive"
+            onClick={() => handleExtractBundleZip('', 'extracted')}
+            className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+          >
+            <Download className="h-3 w-3" />
+            .zip
+          </button>
+          <button
+            type="button"
+            disabled={extractingZip}
+            onClick={() => handleExtractFolders('assets/')}
             className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
           >
             <Download className="h-3 w-3" />
@@ -919,6 +1020,35 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
           />
         </div>
       </div>
+
+      {/* Live Folder-by-Folder Extraction Progress Bar */}
+      {extractProgress && (
+        <div className="shrink-0 space-y-1 border-b border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate font-medium">
+              Extracting {extractProgress.current.toLocaleString()} / {extractProgress.total.toLocaleString()} · {formatBytes(extractProgress.bytesWritten)}
+              {extractProgress.currentPath ? ` · ${extractProgress.currentPath}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                cancelExtractRef.current = true;
+              }}
+              className="shrink-0 rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-50 dark:border-red-800 dark:bg-neutral-900 dark:text-red-300"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-200/70 dark:bg-blue-900/50">
+            <div
+              className="h-full bg-blue-600 transition-all"
+              style={{
+                width: `${extractProgress.total > 0 ? Math.min(100, Math.round((extractProgress.current / extractProgress.total) * 100)) : 5}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Extract / Replace / Save-to-Downloads Notification Bar */}
       {extractNotice && (
@@ -985,15 +1115,41 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             } min-h-0 flex-col border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/40 lg:flex lg:w-80 lg:shrink-0 lg:border-r`}
           >
             <div className="space-y-2 border-b border-neutral-200 p-2.5 dark:border-neutral-800">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-neutral-400" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search paths, bundles, textures…"
-                  className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-                />
+              <div className="flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-neutral-400" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search paths, bundles, textures…"
+                    className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                  />
+                </div>
+                <div className="flex shrink-0 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                  <button
+                    type="button"
+                    onClick={() => setBrowseMode('folders')}
+                    className={`rounded px-1.5 py-1 text-[10px] font-medium ${
+                      browseMode === 'folders'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                    }`}
+                  >
+                    Folders
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBrowseMode('flat')}
+                    className={`rounded px-1.5 py-1 text-[10px] font-medium ${
+                      browseMode === 'flat'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                    }`}
+                  >
+                    All
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-nowrap gap-1 overflow-x-auto pb-0.5">
@@ -1001,7 +1157,10 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => setFilterCat(cat.id)}
+                    onClick={() => {
+                      setFilterCat(cat.id);
+                      if (cat.id !== 'all') setBrowseMode('flat');
+                    }}
                     className={`shrink-0 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                       filterCat === cat.id
                         ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
@@ -1012,10 +1171,151 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                   </button>
                 ))}
               </div>
+
+              {browseMode === 'folders' && !search.trim() && (
+                <div className="flex items-center justify-between gap-1 overflow-x-auto rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] dark:border-neutral-800 dark:bg-neutral-950">
+                  <div className="flex min-w-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentDir('')}
+                      className={`shrink-0 font-semibold ${
+                        !currentDir
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-neutral-600 hover:text-neutral-950 dark:text-neutral-400'
+                      }`}
+                    >
+                      APK Root
+                    </button>
+                    {breadcrumbs.map((bc) => (
+                      <React.Fragment key={bc.path}>
+                        <ChevronRight className="h-3 w-3 shrink-0 text-neutral-400" />
+                        <button
+                          type="button"
+                          onClick={() => setCurrentDir(bc.path)}
+                          className={`truncate font-medium ${
+                            bc.path === currentDir
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-neutral-600 hover:text-neutral-950 dark:text-neutral-400'
+                          }`}
+                        >
+                          {bc.label}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  {currentDir && (
+                    <button
+                      type="button"
+                      disabled={extractingZip}
+                      onClick={() => handleExtractFolders(`${currentDir}/`)}
+                      className="shrink-0 rounded bg-blue-600/10 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:text-blue-300"
+                    >
+                      Extract
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto py-1">
-              {filteredEntries.length === 0 ? (
+              {browseMode === 'folders' && !search.trim() ? (
+                <>
+                  {currentDir && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parent = currentDir.includes('/')
+                          ? currentDir.slice(0, currentDir.lastIndexOf('/'))
+                          : '';
+                        setCurrentDir(parent);
+                      }}
+                      className="flex w-full items-center gap-2 border-b border-neutral-100 px-3 py-2 text-left text-xs font-medium text-neutral-600 hover:bg-neutral-200/60 dark:border-neutral-800/70 dark:text-neutral-300 dark:hover:bg-neutral-800/70"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      <span>Up one folder</span>
+                    </button>
+                  )}
+                  {folderView.folders.map((folder) => (
+                    <div
+                      key={folder.fullPath}
+                      className="flex items-center gap-1 pr-2 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setCurrentDir(folder.fullPath)}
+                        className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-xs text-neutral-800 dark:text-neutral-200"
+                      >
+                        <FolderOpen className="h-4 w-4 shrink-0 text-amber-500" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-semibold">{folder.name}/</div>
+                          <div className="text-[10px] text-neutral-400 tabular-nums">
+                            {folder.count.toLocaleString()} files · {formatBytes(folder.bytes)}
+                          </div>
+                        </div>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-neutral-400" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={extractingZip}
+                        title={`Extract ${folder.fullPath}/ to Download/ApkForge/`}
+                        onClick={() => handleExtractFolders(`${folder.fullPath}/`)}
+                        className="shrink-0 rounded border border-neutral-300 bg-white px-2 py-1 text-[10px] font-medium text-neutral-700 hover:border-blue-500 hover:text-blue-600 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                      >
+                        Extract
+                      </button>
+                    </div>
+                  ))}
+                  {folderView.files.map((entry) => {
+                    const isSelected = entry.path === selectedPath;
+                    const isDeleted = entry.patchKind === 'deleted';
+                    return (
+                      <button
+                        key={entry.path}
+                        type="button"
+                        onClick={() => handleSelectEntryAndOpen(entry.path)}
+                        className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                          isSelected
+                            ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/20 dark:text-blue-200'
+                            : 'text-neutral-700 hover:bg-neutral-200/60 dark:text-neutral-300 dark:hover:bg-neutral-800/70'
+                        } ${isDeleted ? 'line-through opacity-50' : ''}`}
+                      >
+                        {categoryIcon(entry.category)}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{entry.fileName}</div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          {entry.patchKind ? (
+                            <span
+                              className={`text-[10px] font-medium ${
+                                entry.patchKind === 'added'
+                                  ? 'text-green-700 dark:text-green-400'
+                                  : entry.patchKind === 'deleted'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {entry.patchKind === 'added'
+                                ? 'New'
+                                : entry.patchKind === 'deleted'
+                                  ? 'Del'
+                                  : 'Mod'}
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[10px] text-neutral-400 tabular-nums">
+                              {formatBytes(entry.uncompressedSize)}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {folderView.folders.length === 0 && folderView.files.length === 0 && (
+                    <div className="p-6 text-center text-xs text-neutral-500">
+                      This folder has no matching files.
+                    </div>
+                  )}
+                </>
+              ) : filteredEntries.length === 0 ? (
                 <div className="p-6 text-center text-xs text-neutral-500">
                   No files match your filter.
                 </div>
@@ -1070,7 +1370,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                   );
                 })
               )}
-              {filteredEntries.length > 800 && (
+              {(browseMode === 'flat' || search.trim()) && filteredEntries.length > 800 && (
                 <p className="px-3 py-2 text-[11px] text-neutral-500">
                   Showing first 800 of {filteredEntries.length.toLocaleString()} matches. Narrow your search to inspect more.
                 </p>
@@ -1274,19 +1574,30 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
-                    onClick={() => handleExtractBundleZip('', 'full_game_structure')}
-                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                    disabled={extractingZip}
+                    onClick={() => handleExtractFolders('')}
+                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Export All Structure (.zip)
+                    Extract All Folders
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleExtractBundleZip('assets/', 'assets_folder')}
-                    className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+                    disabled={extractingZip}
+                    onClick={() => handleExtractBundleZip('', 'full_game_structure')}
+                    className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Export assets/
+                    Export All (.zip)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={extractingZip}
+                    onClick={() => handleExtractFolders('assets/')}
+                    className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Extract assets/
                   </button>
                 </div>
               </div>
@@ -1426,23 +1737,36 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                           type="button"
                           onClick={() => {
                             setFilterCat('all');
-                            setSearch(f.folder === '(root)' ? '' : f.folder);
+                            setSearch('');
+                            setBrowseMode('folders');
+                            setCurrentDir(f.folder === '(root)' ? '' : f.folder.replace(/\/+$/, ''));
                             setMainMode('files');
                           }}
                           className="rounded border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-700 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
                         >
-                          Browse
+                          Open Folder
                         </button>
                         {f.folder !== '(root)' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleExtractBundleZip(f.folder, f.folder.replace(/\W+/g, ''))
-                            }
-                            className="rounded bg-blue-600/10 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:text-blue-300"
-                          >
-                            Export .zip
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={extractingZip}
+                              onClick={() => handleExtractFolders(f.folder)}
+                              className="rounded bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              Extract Folder
+                            </button>
+                            <button
+                              type="button"
+                              disabled={extractingZip}
+                              onClick={() =>
+                                handleExtractBundleZip(f.folder, f.folder.replace(/\W+/g, ''))
+                              }
+                              className="rounded bg-blue-600/10 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-600/20 disabled:opacity-50 dark:bg-blue-500/20 dark:text-blue-300"
+                            >
+                              .zip
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1541,6 +1865,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                         <input
                           ref={replaceActiveRef}
                           type="file"
+                          accept="*/*"
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
