@@ -6,8 +6,8 @@ import {
   buildPatchPackZip,
   formatBytes,
   rebuildApkArchive,
-  saveBlobWithPickerOrDownload,
-  shareBlobToDeviceStorage,
+  saveBlobToChosenFolder,
+  saveBlobToDownloadsDirect,
 } from '../lib/zipEngine';
 
 interface BuildWorkspaceProps {
@@ -37,6 +37,7 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
     name: string;
     alignedCount: number;
     verified: boolean;
+    savedLocation: string;
     blob: Blob;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -74,13 +75,14 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
         alignEntries,
         onProgress: setProgress,
       });
-      await saveBlobWithPickerOrDownload(result.blob, targetName);
+      const saved = await saveBlobToDownloadsDirect(result.blob, targetName);
       setLastResult({
         size: result.outputSize,
         count: result.entryCount,
         name: targetName,
         alignedCount: result.alignedCount,
         verified: result.verified,
+        savedLocation: saved.location,
         blob: result.blob,
       });
     } catch (err) {
@@ -97,7 +99,7 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
     setBuilding(true);
     try {
       const blob = await buildPatchPackZip(patches);
-      await saveBlobWithPickerOrDownload(
+      await saveBlobToDownloadsDirect(
         blob,
         `${archive.fileName.replace(/\.[^.]+$/, '')}-patch-pack.zip`,
       );
@@ -270,17 +272,27 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                   <div>
                     Built <strong>{lastResult.name}</strong> ({lastResult.count.toLocaleString()} entries, {formatBytes(lastResult.size)}, {lastResult.alignedCount} aligned).{' '}
-                    {lastResult.verified ? 'Central Directory verified.' : 'Check archive before signing.'}
+                    Saved to <strong>{lastResult.savedLocation}</strong>.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => shareBlobToDeviceStorage(lastResult.blob, lastResult.name)}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-green-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-800"
-                >
-                  <Share2 className="h-3.5 w-3.5" />
-                  Save / Share to Internal Storage
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => saveBlobToDownloadsDirect(lastResult.blob, lastResult.name)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-green-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-800"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Save to Downloads
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => saveBlobToChosenFolder(lastResult.blob, lastResult.name)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-md border border-green-700 bg-white px-3 py-1.5 text-xs font-medium text-green-800 hover:bg-green-100 dark:bg-neutral-900 dark:text-green-300"
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    Choose Folder
+                  </button>
+                </div>
               </div>
             )}
 

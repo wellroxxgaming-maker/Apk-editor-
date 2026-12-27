@@ -33,6 +33,8 @@ import {
 import {
   AnimationPreset,
   CabinScreenMode,
+  CargoLoadConfig,
+  CargoLoadType,
   FilePatch,
   LightingPreset,
   StudioAssetCategory,
@@ -41,13 +43,11 @@ import {
 } from '../types/workspace';
 import {
   STUDIO_PRESETS,
+  buildAtmosphereSkyDome,
   buildProceduralAsset,
   disposeGroup,
 } from '../lib/studioModels';
-import {
-  saveBlobWithPickerOrDownload,
-  shareBlobToDeviceStorage,
-} from '../lib/zipEngine';
+import { saveBlobToDownloadsDirect } from '../lib/zipEngine';
 
 interface Studio3DWorkspaceProps {
   objects: StudioSceneObject[];
@@ -186,6 +186,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     hemiLight: THREE.HemisphereLight;
     rimLight: THREE.DirectionalLight;
     gridHelper: THREE.GridHelper;
+    skyDome: THREE.Mesh;
     isSoftwareGl: boolean;
     maxAnisotropy: number;
     requestRender: () => void;
@@ -228,7 +229,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.14;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = !isSoftwareGl;
@@ -238,8 +239,11 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xf1f5f9);
-    scene.fog = new THREE.Fog(0xf1f5f9, 24, 62);
+    scene.background = new THREE.Color(0xdbeafe);
+    scene.fog = new THREE.Fog(0xdbeafe, 28, 76);
+
+    let skyDome = buildAtmosphereSkyDome(lightingRef.current);
+    scene.add(skyDome);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
@@ -262,22 +266,22 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     };
     controls.update();
 
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0xe7e5e4, 0.88);
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x78716c, 0.92);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.1);
+    const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.25);
     keyLight.position.set(10, 16, 11);
     keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.mapSize.set(isSoftwareGl ? 512 : 2048, isSoftwareGl ? 512 : 2048);
     keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 48;
-    const d = 16;
+    keyLight.shadow.camera.far = 52;
+    const d = 18;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
     keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.025;
     scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
@@ -329,37 +333,46 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     });
 
     const applyLighting = (preset: LightingPreset) => {
+      scene.remove(skyDome);
+      skyDome.geometry.dispose();
+      const oldMat = skyDome.material as THREE.MeshBasicMaterial;
+      oldMat.map?.dispose();
+      oldMat.dispose();
+      skyDome = buildAtmosphereSkyDome(preset);
+      scene.add(skyDome);
+
       if (preset === 'showroom') {
         scene.background = new THREE.Color(0x0b0f17);
-        scene.fog = new THREE.Fog(0x0b0f17, 24, 62);
+        scene.fog = new THREE.Fog(0x0b0f17, 28, 76);
         hemiLight.color.setHex(0x60a5fa);
         hemiLight.groundColor.setHex(0x0f172a);
-        hemiLight.intensity = 0.6;
+        hemiLight.intensity = 0.68;
         keyLight.color.setHex(0xf8fafc);
-        keyLight.intensity = 2.0;
+        keyLight.intensity = 2.15;
         rimLight.color.setHex(0x3b82f6);
-        rimLight.intensity = 1.4;
+        rimLight.intensity = 1.5;
       } else if (preset === 'sunset') {
         scene.background = new THREE.Color(0xfde6d2);
-        scene.fog = new THREE.Fog(0xfde6d2, 24, 62);
+        scene.fog = new THREE.Fog(0xfde6d2, 28, 76);
         hemiLight.color.setHex(0xfed7aa);
         hemiLight.groundColor.setHex(0x78716c);
-        hemiLight.intensity = 0.85;
+        hemiLight.intensity = 0.9;
         keyLight.color.setHex(0xfb923c);
-        keyLight.intensity = 2.4;
+        keyLight.intensity = 2.5;
         rimLight.color.setHex(0x93c5fd);
-        rimLight.intensity = 0.8;
+        rimLight.intensity = 0.85;
       } else {
-        scene.background = new THREE.Color(0xf1f5f9);
-        scene.fog = new THREE.Fog(0xf1f5f9, 24, 62);
+        scene.background = new THREE.Color(0xdbeafe);
+        scene.fog = new THREE.Fog(0xdbeafe, 28, 76);
         hemiLight.color.setHex(0xdbeafe);
-        hemiLight.groundColor.setHex(0xe7e5e4);
+        hemiLight.groundColor.setHex(0x78716c);
         hemiLight.intensity = 0.92;
         keyLight.color.setHex(0xfff7ed);
-        keyLight.intensity = 2.1;
+        keyLight.intensity = 2.25;
         rimLight.color.setHex(0x93c5fd);
-        rimLight.intensity = 0.9;
+        rimLight.intensity = 0.95;
       }
+      if (sceneApiRef.current) sceneApiRef.current.skyDome = skyDome;
     };
 
     const applyCharacterStaticPose = (grp: THREE.Group, cfg: StudioSceneObject) => {
@@ -573,6 +586,11 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
           }
         }
 
+        let activeDoorAngle = 0;
+        let hasDoorDriver = false;
+        const primaryTruckCfg = objectsRef.current.find((o) => o.presetId === 'euro_truck');
+        const primaryTruckGrp = primaryTruckCfg ? assetMap.get(primaryTruckCfg.id) : undefined;
+
         objectsRef.current.forEach((cfg) => {
           const grp = assetMap.get(cfg.id);
           if (!grp || (transformControls.dragging && transformControls.object === grp)) {
@@ -584,13 +602,109 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
           const baseRotY = (grp.userData.baseRotY as number) || 0;
 
           if (cfg.category === 'character') {
+            if (cfg.animation === 'enter_truck' || cfg.animation === 'exit_truck') {
+              hasDoorDriver = true;
+              const rawPhase = ((t * 0.145) % 1.0 + 1.0) % 1.0;
+              const p = cfg.animation === 'exit_truck' ? 1.0 - rawPhase : rawPhase;
+              const tx = primaryTruckGrp ? primaryTruckGrp.position.x : 0;
+              const ty = primaryTruckGrp ? primaryTruckGrp.position.y : 0;
+              const tz = primaryTruckGrp ? primaryTruckGrp.position.z : 3.2;
+              const tYaw = primaryTruckGrp ? primaryTruckGrp.rotation.y : 0;
+              const cosY = Math.cos(tYaw);
+              const sinY = Math.sin(tYaw);
+
+              let lx = -2.65;
+              let ly = 0;
+              let lz = 1.48;
+              let faceRelYaw = Math.PI / 2;
+              let walkSwing = 0;
+              let leftLegX = 0;
+              let rightLegX = 0;
+              let leftArmX = 0;
+              let rightArmX = 0;
+              let armReach = 0;
+
+              if (p < 0.22) {
+                const u = p / 0.22;
+                lx = -2.65 + u * 0.96;
+                walkSwing = Math.sin(u * Math.PI * 3.5) * 0.48;
+                leftLegX = walkSwing;
+                rightLegX = -walkSwing;
+                leftArmX = -walkSwing * 0.7;
+                rightArmX = walkSwing * 0.7;
+                activeDoorAngle = 0;
+              } else if (p < 0.38) {
+                const u = (p - 0.22) / 0.16;
+                lx = -1.69;
+                activeDoorAngle = u * 1.12;
+                armReach = Math.sin(u * Math.PI) * 1.1;
+                rightArmX = -armReach;
+              } else if (p < 0.62) {
+                const u = (p - 0.38) / 0.24;
+                lx = -1.69 + u * 0.56;
+                ly = u * 1.12;
+                lz = 1.48 + Math.sin(u * Math.PI) * 0.08;
+                activeDoorAngle = 1.12;
+                const climb = Math.sin(u * Math.PI * 2.5);
+                leftLegX = Math.max(0, climb) * -0.78;
+                rightLegX = Math.max(0, -climb) * -0.78;
+                leftArmX = -1.05;
+                rightArmX = -0.82;
+              } else if (p < 0.78) {
+                const u = (p - 0.62) / 0.16;
+                lx = -1.13 + u * 0.57;
+                ly = 1.12 + u * 0.12;
+                lz = 1.52;
+                faceRelYaw = (Math.PI / 2) * (1 - u);
+                activeDoorAngle = 1.12 * (1 - u * 0.25);
+                leftLegX = -0.85 * u;
+                rightLegX = -0.85 * u;
+                leftArmX = -1.15;
+                rightArmX = -1.15;
+              } else {
+                const u = (p - 0.78) / 0.22;
+                const closeU = Math.min(1, u * 1.65);
+                lx = -0.56;
+                ly = 1.24;
+                lz = 1.55;
+                faceRelYaw = 0;
+                activeDoorAngle = 0.84 * (1 - closeU);
+                leftLegX = -Math.PI / 2.25;
+                rightLegX = -Math.PI / 2.25;
+                leftArmX = -Math.PI / 2.5 + Math.sin(t * 1.8) * 0.05;
+                rightArmX = -Math.PI / 2.5 - Math.sin(t * 1.8) * 0.05;
+              }
+
+              grp.rotation.set(0, tYaw + faceRelYaw, 0);
+              grp.position.set(
+                tx + lx * cosY + lz * sinY,
+                ty + ly,
+                tz - lx * sinY + lz * cosY,
+              );
+              const breath = Math.sin(t * 2.1);
+              grp.traverse((child) => {
+                const role = child.userData.animRole;
+                if (role === 'leftLeg') child.rotation.set(leftLegX, 0, 0);
+                else if (role === 'rightLeg') child.rotation.set(rightLegX, 0, 0);
+                else if (role === 'leftArm') child.rotation.set(leftArmX, 0, 0);
+                else if (role === 'rightArm') child.rotation.set(rightArmX, 0, 0);
+                else if (role === 'chest') {
+                  child.scale.set(1 + breath * 0.022, 1 + breath * 0.014, 1 + breath * 0.06);
+                } else if (role === 'head') {
+                  child.rotation.y = Math.sin(t * 1.2) * 0.1;
+                }
+              });
+              return;
+            }
+
             if (cfg.animation === 'sleep') {
+              const breath = Math.sin(t * 1.8) * amp;
               grp.rotation.x = -Math.PI / 2;
               grp.position.y = Math.max(baseY, 0.25);
               grp.traverse((child) => {
                 const role = child.userData.animRole;
-                if (role === 'body') {
-                  child.scale.z = 1 + Math.sin(t * 1.8) * 0.05 * amp;
+                if (role === 'chest') {
+                  child.scale.set(1 + breath * 0.025, 1 + breath * 0.015, 1 + breath * 0.07);
                 } else if (role === 'leftLeg' || role === 'rightLeg' || role === 'leftArm' || role === 'rightArm') {
                   child.rotation.set(0, 0, 0);
                 }
@@ -598,13 +712,37 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               return;
             }
             grp.rotation.x = 0;
+            if (cfg.animation === 'breath_idle') {
+              const breath = Math.sin(t * 2.0) * amp;
+              grp.position.y = baseY;
+              grp.traverse((child) => {
+                const role = child.userData.animRole;
+                if (role === 'chest') {
+                  child.scale.set(1 + breath * 0.028, 1 + breath * 0.018, 1 + breath * 0.075);
+                } else if (role === 'leftArm') {
+                  child.rotation.set(0, 0, -0.05 - breath * 0.04);
+                } else if (role === 'rightArm') {
+                  child.rotation.set(0, 0, 0.05 + breath * 0.04);
+                } else if (role === 'leftLeg' || role === 'rightLeg') {
+                  child.rotation.set(0, 0, 0);
+                } else if (role === 'head') {
+                  child.rotation.y = Math.sin(t * 0.9) * 0.14 * amp;
+                  child.rotation.x = Math.sin(t * 1.9) * 0.04 * amp;
+                }
+              });
+              return;
+            }
             if (cfg.animation === 'sit') {
+              const breath = Math.sin(t * 1.9) * amp;
               grp.position.y = baseY;
               grp.traverse((child) => {
                 const role = child.userData.animRole;
                 if (role === 'leftLeg' || role === 'rightLeg') child.rotation.set(-Math.PI / 2.2, 0, 0);
                 if (role === 'leftArm' || role === 'rightArm') {
                   child.rotation.set(-Math.PI / 2.5 + Math.sin(t * 1.5) * 0.08 * amp, 0, 0);
+                }
+                if (role === 'chest') {
+                  child.scale.set(1 + breath * 0.022, 1 + breath * 0.014, 1 + breath * 0.06);
                 }
                 if (role === 'head') child.rotation.y = Math.sin(t * 1.2) * 0.1 * amp;
               });
@@ -660,6 +798,16 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
           }
         });
 
+        // Drive hinged left door on the primary Euro truck smoothly
+        if (primaryTruckGrp) {
+          primaryTruckGrp.traverse((ch) => {
+            if (ch.userData.animRole === 'leftDoor') {
+              const targetAngle = hasDoorDriver ? activeDoorAngle : 0;
+              ch.rotation.y += (targetAngle - ch.rotation.y) * Math.min(1, dt * 10);
+            }
+          });
+        }
+
         controls.update();
         renderer.render(scene, camera);
       }
@@ -685,6 +833,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       hemiLight,
       rimLight,
       gridHelper,
+      skyDome,
       isSoftwareGl,
       maxAnisotropy,
       requestRender,
@@ -702,6 +851,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       controls.dispose();
       transformControls.dispose();
       envTarget.dispose();
+      skyDome.geometry.dispose();
+      const sMat = skyDome.material as THREE.MeshBasicMaterial;
+      sMat.map?.dispose();
+      sMat.dispose();
       assetMap.forEach((grp) => disposeGroup(grp));
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -737,6 +890,91 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     api.applyLighting(lighting);
     api.requestRender();
   }, [lighting]);
+
+  // Auto-sync 3D scene edits (trucks, drivers, animations, cargo loads & weights) into APK patch queue
+  const hasAutoSyncedRef = useRef(false);
+  const onInjectPatchRef = useRef(onInjectPatch);
+  onInjectPatchRef.current = onInjectPatch;
+  useEffect(() => {
+    if (!hasAutoSyncedRef.current) {
+      hasAutoSyncedRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      const worldBytes = encoder.encode(
+        JSON.stringify(
+          {
+            lightingPreset: lighting,
+            updatedAt: new Date(now).toISOString(),
+            objects,
+          },
+          null,
+          2,
+        ),
+      );
+      onInjectPatchRef.current({
+        path: 'assets/scenes/world_layout.json',
+        kind: 'added',
+        data: worldBytes,
+        mimeType: 'application/json',
+        note: `Auto-synced ${objects.length} 3D objects & animations`,
+        updatedAt: now,
+        newSize: worldBytes.byteLength,
+        category: 'text',
+      });
+
+      const deliveries = objects
+        .filter((o) => o.presetId === 'cargo_trailer' || o.cargoConfig)
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          cargoType: t.cargoConfig?.cargoType || 'empty',
+          cargoWeightTons: t.cargoConfig?.cargoWeightTons ?? 0,
+          deliveryRoute: t.cargoConfig?.deliveryRoute || 'Munich → Berlin',
+        }));
+      const delivBytes = encoder.encode(
+        JSON.stringify({ updatedAt: new Date(now).toISOString(), deliveries }, null, 2),
+      );
+      onInjectPatchRef.current({
+        path: 'assets/config/deliveries.json',
+        kind: 'added',
+        data: delivBytes,
+        mimeType: 'application/json',
+        note: `Auto-synced ${deliveries.length} trailer cargo loads`,
+        updatedAt: now,
+        newSize: delivBytes.byteLength,
+        category: 'text',
+      });
+
+      const vehicles = objects
+        .filter((o) => o.category === 'vehicle')
+        .map((v) => ({
+          id: v.id,
+          name: v.name,
+          presetId: v.presetId,
+          primaryColor: v.primaryColor,
+          secondaryColor: v.secondaryColor,
+          animation: v.animation,
+          cabinConfig: v.cabinConfig || null,
+          cargoConfig: v.cargoConfig || null,
+        }));
+      const vehBytes = encoder.encode(
+        JSON.stringify({ updatedAt: new Date(now).toISOString(), vehicles }, null, 2),
+      );
+      onInjectPatchRef.current({
+        path: 'assets/config/vehicles.json',
+        kind: 'added',
+        data: vehBytes,
+        mimeType: 'application/json',
+        note: `Auto-synced ${vehicles.length} vehicles`,
+        updatedAt: now,
+        newSize: vehBytes.byteLength,
+        category: 'text',
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [objects, lighting]);
 
   // Keyboard shortcuts (plus live WASD/Arrows driving when bound)
   useEffect(() => {
@@ -1009,10 +1247,89 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               controlScheme: 'steering_pedals',
             }
           : undefined,
+      cargoConfig:
+        preset.id === 'cargo_trailer'
+          ? {
+              cargoType: 'pallets',
+              cargoWeightTons: 18,
+              deliveryRoute: 'Munich → Berlin',
+            }
+          : undefined,
     };
     onChangeObjects((prev) => [...prev, newObj]);
     setSelectedId(newId);
     showToast(`Added ${preset.label} to scene`);
+  };
+
+  const triggerDriverTruckAction = (mode: 'enter_truck' | 'exit_truck') => {
+    const truck = objects.find((o) => o.presetId === 'euro_truck');
+    if (!truck) {
+      addPresetToScene('euro_truck');
+    }
+    const driver = objects.find((o) => o.category === 'character');
+    if (driver) {
+      onChangeObjects((prev) =>
+        prev.map((o) => (o.id === driver.id ? { ...o, animation: mode } : o)),
+      );
+      setSelectedId(driver.id);
+    } else {
+      const id = `obj-driver-${Date.now().toString(36).slice(-4)}`;
+      onChangeObjects((prev) => [
+        ...prev,
+        {
+          id,
+          name: 'Truck Driver',
+          category: 'character',
+          presetId: 'street_racer',
+          position: [2.4, 0, 3.6],
+          rotation: [0, -35, 0],
+          scale: 1,
+          primaryColor: '#18181b',
+          secondaryColor: '#2563eb',
+          roughness: 0.55,
+          metalness: 0.25,
+          emissiveIntensity: 0.7,
+          animation: mode,
+          animationSpeed: 1,
+          animationAmplitude: 1,
+          visible: true,
+        },
+      ]);
+      setSelectedId(id);
+    }
+    setPlaying(true);
+    const api = sceneApiRef.current;
+    if (api && truck) {
+      api.camera.position.set(truck.position[0] - 5.2, 3.1, truck.position[2] + 3.6);
+      api.controls.target.set(truck.position[0] - 0.9, 1.55, truck.position[2] + 1.5);
+      api.controls.update();
+      api.requestRender();
+    }
+    showToast(
+      mode === 'enter_truck'
+        ? 'Driver walking up steps, opening door & entering cab'
+        : 'Driver opening door, climbing down & exiting cab',
+    );
+  };
+
+  const updateSelectedCargo = (cargoPatch: Partial<CargoLoadConfig>) => {
+    const target =
+      (selectedObj?.presetId === 'cargo_trailer' ? selectedObj : null) ||
+      objects.find((o) => o.presetId === 'cargo_trailer');
+    if (!target) {
+      addPresetToScene('cargo_trailer');
+      return;
+    }
+    const merged: CargoLoadConfig = {
+      cargoType: target.cargoConfig?.cargoType || 'container',
+      cargoWeightTons: target.cargoConfig?.cargoWeightTons ?? 24,
+      deliveryRoute: target.cargoConfig?.deliveryRoute || 'Munich → Berlin',
+      ...cargoPatch,
+    };
+    onChangeObjects((prev) =>
+      prev.map((item) => (item.id === target.id ? { ...item, cargoConfig: merged } : item)),
+    );
+    showToast(`Cargo updated: ${merged.cargoType} · ${merged.cargoWeightTons}t`);
   };
 
   const handleLieDriverOnBed = () => {
@@ -1278,9 +1595,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       api.transformControls.getHelper().visible = prevGizmoVis;
       if (!blob) return;
       if (downloadOnly) {
-        const shared = await shareBlobToDeviceStorage(blob, 'studio_preview.png');
-        if (!shared) await saveBlobWithPickerOrDownload(blob, 'studio_preview.png');
-        showToast('Saved studio_preview.png to Internal Storage');
+        try {
+          const saved = await saveBlobToDownloadsDirect(blob, 'studio_preview.png');
+          showToast(`Saved PNG → ${saved.location}`);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Unable to save PNG');
+        }
       } else {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         onInjectPatch({
@@ -1584,6 +1904,20 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       >
                         Lie Driver on Bed
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerDriverTruckAction('enter_truck')}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 whitespace-nowrap"
+                      >
+                        Enter Truck
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerDriverTruckAction('exit_truck')}
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 whitespace-nowrap"
+                      >
+                        Exit Truck
+                      </button>
                       <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
                       {(
                         [
@@ -1639,6 +1973,81 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                         </button>
                       ))}
                     </div>
+                    {/* Trailer Cargo Load & Weight Customization */}
+                    {(() => {
+                      const activeTrailer =
+                        (selectedObj?.presetId === 'cargo_trailer' ? selectedObj : null) ||
+                        objects.find((o) => o.presetId === 'cargo_trailer');
+                      if (!activeTrailer) return null;
+                      const cargo: CargoLoadConfig = activeTrailer.cargoConfig || {
+                        cargoType: 'empty',
+                        cargoWeightTons: 0,
+                        deliveryRoute: 'Munich → Berlin',
+                      };
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50/90 px-2.5 py-1.5 dark:border-neutral-800 dark:bg-neutral-900/60">
+                          <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200">
+                            Cargo Load:
+                          </span>
+                          {(
+                            [
+                              { id: 'empty', label: 'Empty' },
+                              { id: 'pallets', label: 'Pallets' },
+                              { id: 'steel_pipes', label: 'Pipes' },
+                              { id: 'container', label: 'Container' },
+                              { id: 'fuel_tank', label: 'Fuel Tank' },
+                            ] as Array<{ id: CargoLoadType; label: string }>
+                          ).map((ct) => (
+                            <button
+                              key={ct.id}
+                              type="button"
+                              onClick={() =>
+                                updateSelectedCargo({
+                                  cargoType: ct.id,
+                                  cargoWeightTons:
+                                    ct.id === 'empty'
+                                      ? 0
+                                      : cargo.cargoWeightTons > 0
+                                        ? cargo.cargoWeightTons
+                                        : 22,
+                                })
+                              }
+                              className={`rounded px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                                cargo.cargoType === ct.id
+                                  ? 'bg-blue-600 text-white'
+                                  : 'border border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
+                              }`}
+                            >
+                              {ct.label}
+                            </button>
+                          ))}
+                          <label className="flex items-center gap-1.5 text-[11px] text-neutral-600 dark:text-neutral-400">
+                            <span>Weight</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={44}
+                              step={1}
+                              value={cargo.cargoWeightTons}
+                              onChange={(e) =>
+                                updateSelectedCargo({ cargoWeightTons: Number(e.target.value) })
+                              }
+                              className="w-16 accent-blue-600"
+                            />
+                            <span className="w-8 font-mono tabular-nums text-neutral-900 dark:text-neutral-100">
+                              {cargo.cargoWeightTons}t
+                            </span>
+                          </label>
+                          <input
+                            type="text"
+                            value={cargo.deliveryRoute}
+                            onChange={(e) => updateSelectedCargo({ deliveryRoute: e.target.value })}
+                            placeholder="Delivery route"
+                            className="min-w-[120px] flex-1 rounded border border-neutral-200 bg-white px-2 py-0.5 text-[11px] text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                          />
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
@@ -1976,6 +2385,9 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                         'drive',
                         'turntable',
                         'walk',
+                        'breath_idle',
+                        'enter_truck',
+                        'exit_truck',
                         'wave',
                         'sit',
                         'sleep',
@@ -1996,7 +2408,17 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                             : 'border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300'
                         }`}
                       >
-                        {a === 'sleep' ? 'Sleep (Lie Down)' : a === 'sit' ? 'Sit (Drive)' : a}
+                        {a === 'sleep'
+                          ? 'Sleep (Lie Down)'
+                          : a === 'sit'
+                            ? 'Sit (Drive)'
+                            : a === 'breath_idle'
+                              ? 'Breath Idle'
+                              : a === 'enter_truck'
+                                ? 'Enter Truck'
+                                : a === 'exit_truck'
+                                  ? 'Exit Truck'
+                                  : a}
                       </button>
                     ))}
                   </div>

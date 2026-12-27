@@ -978,7 +978,89 @@ export async function createZipFile(
   });
 }
 
+interface ApkForgeNativeBridge {
+  isNative: () => boolean;
+  beginDownloadSave: (fileName: string, mimeType: string, subFolder: string) => string;
+  requestCustomFolderSave: (id: string, fileName: string, mimeType: string) => void;
+  writeChunk: (id: string, base64Data: string) => boolean;
+  finishSave: (id: string) => string;
+  cancelSave: (id: string) => void;
+}
+
+function getNativeBridge(): ApkForgeNativeBridge | null {
+  const win = window as unknown as {
+    ApkForgeNative?: ApkForgeNativeBridge;
+    __apkForgePickerCallback?: (id: string, ok: boolean, info: string) => void;
+  };
+  if (win.ApkForgeNative && typeof win.ApkForgeNative.beginDownloadSave === 'function') {
+    return win.ApkForgeNative;
+  }
+  return null;
+}
+
+export function isAndroidNativeApp(): boolean {
+  return Boolean(getNativeBridge());
+}
+
+export function getDownloadSubfolder(): string {
+  try {
+    const val = localStorage.getItem('apkforge_download_folder');
+    const clean = (val || 'ApkForge').replace(/[^a-zA-Z0-9_-]/g, '');
+    return clean || 'ApkForge';
+  } catch {
+    return 'ApkForge';
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + step, bytes.length)));
+  }
+  return btoa(binary);
+}
+
+async function streamBlobToNativeSession(
+  bridge: ApkForgeNativeBridge,
+  saveId: string,
+  blob: Blob,
+): Promise<string> {
+  const CHUNK_SIZE = 512 * 1024; // 512 KB chunks keep Android WebView memory low
+  for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
+    const slice = blob.slice(offset, Math.min(offset + CHUNK_SIZE, blob.size));
+    const buf = new Uint8Array(await slice.arrayBuffer());
+    const ok = bridge.writeChunk(saveId, bytesToBase64(buf));
+    if (!ok) {
+      bridge.cancelSave(saveId);
+      throw new Error('Failed writing chunk to Android storage');
+    }
+    if (offset % (2 * 1024 * 1024) === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  const finished = bridge.finishSave(saveId);
+  if (finished.startsWith('ERR:')) {
+    throw new Error(finished.slice(4));
+  }
+  return finished.startsWith('OK:') ? finished.slice(3) : finished;
+}
+
 export function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const bridge = getNativeBridge();
+  if (bridge) {
+    const subFolder = getDownloadSubfolder();
+    const id = bridge.beginDownloadSave(
+      fileName,
+      blob.type || 'application/octet-stream',
+      subFolder,
+    );
+    if (!id.startsWith('ERR:')) {
+      streamBlobToNativeSession(bridge, id, blob).catch(() => {});
+      return;
+    }
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -993,10 +1075,78 @@ export function triggerBlobDownload(blob: Blob, fileName: string): void {
   }, 20000);
 }
 
+/**
+ * Saves directly into Internal Storage/Download/<subFolder>/<fileName> inside the Android APK
+ * (via MediaStore.Downloads), or uses File System Access / standard browser download on web.
+ */
+export async function saveBlobToDownloadsDirect(
+  blob: Blob,
+  fileName: string,
+): Promise<{ mode: 'native-downloads' | 'picker' | 'download'; location: string }> {
+  const bridge = getNativeBridge();
+  if (bridge) {
+    const subFolder = getDownloadSubfolder();
+    const id = bridge.beginDownloadSave(
+      fileName,
+      blob.type || 'application/octet-stream',
+      subFolder,
+    );
+    if (id.startsWith('ERR:')) {
+      throw new Error(id.slice(4));
+    }
+    const location = await streamBlobToNativeSession(bridge, id, blob);
+    return { mode: 'native-downloads', location };
+  }
+
+  const mode = await saveBlobWithPickerOrDownload(blob, fileName);
+  return {
+    mode,
+    location: mode === 'picker' ? fileName : `Downloads/${fileName}`,
+  };
+}
+
+/**
+ * Lets the user pick ANY folder/location in phone Internal Storage (Android SAF ACTION_CREATE_DOCUMENT)
+ * or via showSaveFilePicker in browsers.
+ */
+export async function saveBlobToChosenFolder(
+  blob: Blob,
+  fileName: string,
+): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (bridge) {
+    const win = window as unknown as {
+      __apkForgePickerCallback?: (id: string, ok: boolean, info: string) => void;
+    };
+    const id = `saf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const accepted = await new Promise<boolean>((resolve) => {
+      win.__apkForgePickerCallback = (cbId, ok) => {
+        if (cbId === id) {
+          win.__apkForgePickerCallback = undefined;
+          resolve(ok);
+        }
+      };
+      bridge.requestCustomFolderSave(id, fileName, blob.type || '*/*');
+    });
+    if (!accepted) return false;
+    await streamBlobToNativeSession(bridge, id, blob);
+    return true;
+  }
+
+  const mode = await saveBlobWithPickerOrDownload(blob, fileName);
+  return mode === 'picker' || mode === 'download';
+}
+
 export async function saveBlobWithPickerOrDownload(
   blob: Blob,
   fileName: string,
 ): Promise<'picker' | 'download'> {
+  const bridge = getNativeBridge();
+  if (bridge) {
+    await saveBlobToDownloadsDirect(blob, fileName);
+    return 'picker';
+  }
+
   const win = window as unknown as {
     showSaveFilePicker?: (opts: {
       suggestedName?: string;
@@ -1015,7 +1165,6 @@ export async function saveBlobWithPickerOrDownload(
       await writable.close();
       return 'picker';
     } catch (err) {
-      // If user explicitly cancelled picker, rethrow; otherwise fallback to standard download
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw err;
       }
@@ -1026,6 +1175,12 @@ export async function saveBlobWithPickerOrDownload(
 }
 
 export async function shareBlobToDeviceStorage(blob: Blob, fileName: string): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (bridge) {
+    await saveBlobToDownloadsDirect(blob, fileName);
+    return true;
+  }
+
   if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false;
   try {
     const file = new File([blob], fileName, {

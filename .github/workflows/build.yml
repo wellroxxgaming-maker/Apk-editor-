@@ -63,15 +63,7 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap add android
-          node -e '
-            const fs = require("fs");
-            const p = "android/app/src/main/AndroidManifest.xml";
-            let s = fs.readFileSync(p, "utf8");
-            if (!s.includes("android:largeHeap=")) {
-              s = s.replace("<application", "<application\n        android:largeHeap=\"true\"");
-            }
-            fs.writeFileSync(p, s, "utf8");
-          '
+          node scripts/patch-android-native.mjs
           npx cap sync android
 
       - name: Compile Android Debug APK

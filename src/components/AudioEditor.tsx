@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Pause, Play, Upload, Volume2 } from 'lucide-react';
-import { formatBytes, triggerBlobDownload } from '../lib/zipEngine';
+import { formatBytes, saveBlobToDownloadsDirect } from '../lib/zipEngine';
 
 interface AudioEditorProps {
   fileName: string;
@@ -93,7 +93,7 @@ export const AudioEditor: React.FC<AudioEditorProps> = ({ fileName, bytes, onRep
             type="button"
             onClick={() => {
               const b = new Blob([bytes as unknown as BlobPart], { type: mime });
-              triggerBlobDownload(b, fileName);
+              saveBlobToDownloadsDirect(b, fileName).catch(() => {});
             }}
             className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
           >
@@ -103,7 +103,7 @@ export const AudioEditor: React.FC<AudioEditorProps> = ({ fileName, bytes, onRep
           <input
             ref={uploadRef}
             type="file"
-            accept="audio/*"
+            accept="*/*"
             className="hidden"
             onChange={async (e) => {
               const f = e.target.files?.[0];

@@ -52,9 +52,14 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Files ടാബിലെ Texture Photos അമർത്തിയാൽ ഗെയിമിലെ എല്ലാ ചിത്രങ്ങളും (PNG/JPG/WebP) ഫോട്ടോ തമ്പ്‌നെയിലുകളായി കാണാനും Scan Unity Bundles വഴി ബണ്ടിലുകളിലെ ഫോട്ടോകൾ എടുക്കാനും കഴിയും. APK Map വഴി ഗെയിമിന്റെ മുഴുവൻ ഫോൾഡർ ഘടനയും കാണാം.',
       },
       {
-        heading: 'Save / Share Directly to Internal Storage',
+        heading: 'Save Direct to Downloads/ApkForge or Choose Folder',
         detail:
-          'ഏത് ഫയലും, Extract All .zip ഫയലും, Build ചെയ്ത APK-യും Export ചെയ്യുമ്പോൾ വരുന്ന Save / Share to Internal Storage ബട്ടൺ ഉപയോഗിച്ച് ഫോണിലെ Files / Downloads / ZArchiver ഫോൾഡറിലേക്ക് നേരിട്ട് സേവ് ചെയ്യാം.',
+          'പുതിയ Android APK-യിൽ Downloads ബട്ടൺ അമർത്തുമ്പോൾ ഫയലുകളും Extract All .zip-ഉം Build ചെയ്ത .apk-യും നേരിട്ട് ഫോണിന്റെ Internal Storage / Download / ApkForge ഫോൾഡറിലേക്ക് സേവ് ആകും. മറ്റൊരു ഫോൾഡർ തിരഞ്ഞെടുക്കാൻ Choose Folder ഉപയോഗിക്കുക. (Settings-ൽ ഫോൾഡർ പേരും Next-Step Guide Bar ഓൺ/ഓഫ് ചെയ്യാം.)',
+      },
+      {
+        heading: 'File Replace on Xiaomi / MIUI',
+        detail:
+          'Replace Manifest, Replace Texture തുടങ്ങിയ എല്ലാ റീപ്ലേസ് ബട്ടണുകളും ഏത് ഫയൽ മാനേജറിലും ഫയൽ കാണുന്ന വിധം ക്രമീകരിച്ചിട്ടുണ്ട്. ഫയൽ സൈസ് & റിസൾട്ട് സന്ദേശം തത്സമയം കാണിക്കും.',
       },
     ],
     note: 'Honest limit: Compiled C# / Java / IL2CPP machine code (.so, .dex) cannot be converted back to clean editable source code inside a browser. Extract All gives you every resource, config, texture, audio, bundle, and raw binary file.',
@@ -128,9 +133,14 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Cabin & Controls ടാബിൽ Map / YouTube / Split Screen തിരഞ്ഞെടുക്കാം, ഫോണിൽ നിന്ന് MP3/WAV ഓഡിയോ അപ്‌ലോഡ് ചെയ്യാം, Enter / Bind & Connect അമർത്തി W/A/S/D അല്ലെങ്കിൽ Touch Drive ബട്ടണുകൾ വഴി വണ്ടി ഓടിക്കാം.',
       },
       {
-        heading: 'Auto-Sync Popup Across All Vehicles',
+        heading: 'Truck Enter / Exit Door & Breathing Animations',
         detail:
-          'ഒന്നിലധികം വണ്ടികൾ ഉണ്ടെങ്കിൽ ഒരു വണ്ടിയിലെ Screen, Audio, Controls, Paint മാറ്റുമ്പോൾ മറ്റു വണ്ടികളിലും ഇത് ഓട്ടോമാറ്റിക് ആയി ശരിയാക്കണോ എന്ന Yes / No പോപ്പ്അപ്പ് വരും.',
+          'Enter Truck / Exit Truck ബട്ടണുകൾ അമർത്തിയാൽ ഡ്രൈവർ ചവിട്ടുപടി കയറി വാതിൽ തുറന്ന് സീറ്റിലിരുന്ന് വാതിലടയ്ക്കും. Animate ടാബിൽ Breath Idle, Enter Truck, Exit Truck എന്നിവയുണ്ട്.',
+      },
+      {
+        heading: 'Cargo Load, Weight & Auto-Sync to APK',
+        detail:
+          'ട്രെയിലറിലേക്ക് Empty / Pallets / Pipes / Container / Fuel Tank ലോഡുകളും ഭാരവും (0–44t) റൂട്ടും തിരഞ്ഞെടുക്കാം. 3D സീനിലെ എല്ലാ മാറ്റങ്ങളും ഓട്ടോമാറ്റിക്കായി world_layout.json, deliveries.json, vehicles.json എന്നീ ഫയലുകളായി APK Build ക്യൂവിലേക്ക് ചേർക്കും.',
       },
     ],
   },

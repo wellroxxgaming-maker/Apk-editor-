@@ -38,8 +38,8 @@ import {
   getExtension,
   getFileName,
   readEntryPreviewBytes,
-  saveBlobWithPickerOrDownload,
-  shareBlobToDeviceStorage,
+  saveBlobToChosenFolder,
+  saveBlobToDownloadsDirect,
 } from '../lib/zipEngine';
 import { EmbeddedImageHit, scanEmbeddedMedia } from '../lib/formatInspectors';
 import { TextureEditor } from './TextureEditor';
@@ -479,11 +479,9 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       }
       const stem = archive.fileName.replace(/\.apk$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
       const outName = `${stem}-${suffix}.zip`;
-      const mode = await saveBlobWithPickerOrDownload(blob, outName);
+      const saved = await saveBlobToDownloadsDirect(blob, outName);
       showExtractNotice(
-        mode === 'picker'
-          ? `Saved ${entryCount.toLocaleString()} files → ${outName}`
-          : `Downloaded ${outName} (${entryCount.toLocaleString()} files). Use Save / Share if hidden on Android.`,
+        `Saved ${entryCount.toLocaleString()} files → ${saved.location}`,
         { blob, fileName: outName },
       );
     } catch (err) {
@@ -496,20 +494,30 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   };
 
   const handleReplacePathWithFile = async (targetPath: string, file: File) => {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const cat = classifyFilePath(targetPath);
-    onApplyPatch({
-      path: targetPath,
-      kind: archive.entryMap.has(targetPath) ? 'replaced' : 'added',
-      data: buf,
-      mimeType: file.type || 'application/octet-stream',
-      note: `Replaced ${getFileName(targetPath)} with ${file.name}`,
-      updatedAt: Date.now(),
-      originalSize: archive.entryMap.get(targetPath)?.uncompressedSize,
-      newSize: buf.byteLength,
-      category: cat,
-    });
-    showExtractNotice(`Replaced ${getFileName(targetPath)} (${formatBytes(buf.byteLength)})`);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (buf.byteLength === 0) {
+        showExtractNotice(`Selected file ${file.name} is empty — pick a valid file`);
+        return;
+      }
+      const cat = classifyFilePath(targetPath);
+      onApplyPatch({
+        path: targetPath,
+        kind: archive.entryMap.has(targetPath) ? 'replaced' : 'added',
+        data: buf,
+        mimeType: file.type || 'application/octet-stream',
+        note: `Replaced ${getFileName(targetPath)} with ${file.name}`,
+        updatedAt: Date.now(),
+        originalSize: archive.entryMap.get(targetPath)?.uncompressedSize,
+        newSize: buf.byteLength,
+        category: cat,
+      });
+      showExtractNotice(`Replaced ${getFileName(targetPath)} with ${file.name} (${formatBytes(buf.byteLength)})`);
+    } catch (err) {
+      showExtractNotice(
+        err instanceof Error ? `Replace failed: ${err.message}` : 'Unable to read selected file from storage',
+      );
+    }
   };
 
   const getEntryBlob = async (entryPath: string, mime = 'application/octet-stream'): Promise<Blob | null> => {
@@ -523,31 +531,30 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     return new Blob([full as unknown as BlobPart], { type: mime });
   };
 
-  const handleExportPath = async (entryPath: string, shareOnly = false) => {
+  const handleExportPath = async (entryPath: string, chooseFolder = false) => {
     try {
       const ext = getExtension(entryPath);
       const mime = WEB_IMAGE_EXTS.has(ext) ? guessImageMime(ext) : 'application/octet-stream';
       const blob = await getEntryBlob(entryPath, mime);
       if (!blob) return;
       const fname = getFileName(entryPath);
-      if (shareOnly) {
-        const shared = await shareBlobToDeviceStorage(blob, fname);
-        if (!shared) {
-          await saveBlobWithPickerOrDownload(blob, fname);
+      if (chooseFolder) {
+        const ok = await saveBlobToChosenFolder(blob, fname);
+        if (ok) {
+          showExtractNotice(`Saved ${fname} to selected folder`, { blob, fileName: fname });
         }
-        showExtractNotice(`Saved / shared ${fname} (${formatBytes(blob.size)})`, { blob, fileName: fname });
       } else {
-        const mode = await saveBlobWithPickerOrDownload(blob, fname);
+        const saved = await saveBlobToDownloadsDirect(blob, fname);
         showExtractNotice(
-          mode === 'picker'
-            ? `Saved ${fname} (${formatBytes(blob.size)})`
-            : `Exported ${fname} (${formatBytes(blob.size)})`,
+          `Saved ${fname} (${formatBytes(blob.size)}) → ${saved.location}`,
           { blob, fileName: fname },
         );
       }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setLoadError(err instanceof Error ? err.message : 'Unable to export file.');
+        const msg = err instanceof Error ? err.message : 'Unable to save file to storage.';
+        setLoadError(msg);
+        showExtractNotice(msg);
       }
     }
   };
@@ -844,7 +851,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
               <input
                 ref={replaceManifestRef}
                 type="file"
-                accept=".xml,application/xml,text/xml,*/*"
+                accept="*/*"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -913,19 +920,41 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Extract / Replace / Save-Share Notification Bar */}
+      {/* Extract / Replace / Save-to-Downloads Notification Bar */}
       {extractNotice && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300">
           <span className="min-w-0 truncate">{extractNotice}</span>
           {lastExportedBlob && (
-            <button
-              type="button"
-              onClick={() => shareBlobToDeviceStorage(lastExportedBlob.blob, lastExportedBlob.fileName)}
-              className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700 whitespace-nowrap"
-            >
-              <Share2 className="h-3 w-3" />
-              Save / Share to Internal Storage
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  const saved = await saveBlobToDownloadsDirect(
+                    lastExportedBlob.blob,
+                    lastExportedBlob.fileName,
+                  );
+                  showExtractNotice(`Saved to ${saved.location}`, lastExportedBlob);
+                }}
+                className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+              >
+                <Download className="h-3 w-3" />
+                Save to Downloads
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await saveBlobToChosenFolder(
+                    lastExportedBlob.blob,
+                    lastExportedBlob.fileName,
+                  );
+                  if (ok) showExtractNotice(`Saved ${lastExportedBlob.fileName} to chosen folder`, lastExportedBlob);
+                }}
+                className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50 dark:border-blue-700 dark:bg-neutral-900 dark:text-blue-300 whitespace-nowrap"
+              >
+                <Share2 className="h-3 w-3" />
+                Choose Folder
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -934,7 +963,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       <input
         ref={replaceTextureCardRef}
         type="file"
-        accept="image/*"
+        accept="*/*"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -1215,13 +1244,12 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                             type="button"
                             onClick={async () => {
                               const blob = new Blob([hit.bytes as unknown as BlobPart], { type: hit.mime });
-                              const shared = await shareBlobToDeviceStorage(blob, hit.name);
-                              if (!shared) await saveBlobWithPickerOrDownload(blob, hit.name);
-                              showExtractNotice(`Saved ${hit.name}`, { blob, fileName: hit.name });
+                              const saved = await saveBlobToDownloadsDirect(blob, hit.name);
+                              showExtractNotice(`Saved to ${saved.location}`, { blob, fileName: hit.name });
                             }}
                             className="mt-1.5 w-full rounded bg-blue-600 px-2 py-1 text-[10px] font-medium text-white hover:bg-blue-700"
                           >
-                            Save Photo
+                            Save to Downloads
                           </button>
                         </div>
                       </div>
@@ -1522,21 +1550,21 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                         />
                         <button
                           type="button"
-                          title="Extract file from APK"
+                          title="Save directly to Android Downloads folder"
                           onClick={() => handleExportPath(activeEntry.path, false)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Extract
+                          Downloads
                         </button>
                         <button
                           type="button"
-                          title="Save / Share directly to Android Internal Storage"
+                          title="Choose any folder in Internal Storage to save"
                           onClick={() => handleExportPath(activeEntry.path, true)}
-                          className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
                         >
                           <Share2 className="h-3.5 w-3.5" />
-                          Save / Share
+                          Choose Folder
                         </button>
                       </>
                     )}

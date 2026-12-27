@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FlipHorizontal, RotateCw, Save, Upload, RotateCcw } from 'lucide-react';
-import { formatBytes, triggerBlobDownload } from '../lib/zipEngine';
+import { formatBytes, saveBlobToDownloadsDirect } from '../lib/zipEngine';
 
 interface TextureEditorProps {
   fileName: string;
@@ -186,7 +186,7 @@ export const TextureEditor: React.FC<TextureEditorProps> = ({
             type="button"
             onClick={() => {
               canvasRef.current?.toBlob((b) => {
-                if (b) triggerBlobDownload(b, fileName);
+                if (b) saveBlobToDownloadsDirect(b, fileName).catch(() => {});
               });
             }}
             className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
@@ -206,7 +206,7 @@ export const TextureEditor: React.FC<TextureEditorProps> = ({
           <input
             ref={uploadRef}
             type="file"
-            accept="image/*"
+            accept="*/*"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

@@ -86,16 +86,27 @@ export type AnimationPreset =
   | 'none'
   | 'turntable'
   | 'idle'
+  | 'breath_idle'
   | 'drive'
   | 'walk'
   | 'pulse'
   | 'wave'
+  | 'sit'
   | 'sleep'
-  | 'sit';
+  | 'enter_truck'
+  | 'exit_truck';
 
 export type LightingPreset = 'studio' | 'sunset' | 'showroom';
 
 export type CabinScreenMode = 'map' | 'youtube' | 'split';
+
+export type CargoLoadType = 'empty' | 'pallets' | 'steel_pipes' | 'container' | 'fuel_tank';
+
+export interface CargoLoadConfig {
+  cargoType: CargoLoadType;
+  cargoWeightTons: number;
+  deliveryRoute: string;
+}
 
 export interface VehicleCabinConfig {
   screenMode: CabinScreenMode;
@@ -125,6 +136,7 @@ export interface StudioSceneObject {
   animationAmplitude: number;
   visible: boolean;
   cabinConfig?: VehicleCabinConfig;
+  cargoConfig?: CargoLoadConfig;
 }
 
 export interface TemplateItem {
