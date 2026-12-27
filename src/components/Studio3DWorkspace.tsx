@@ -6,12 +6,16 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
+  BedDouble,
   Camera,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
   FileJson,
+  Gamepad2,
+  Map as MapIcon,
+  MonitorPlay,
   Move,
   PackagePlus,
   Pause,
@@ -22,22 +26,28 @@ import {
   Scaling,
   Trash2,
   Upload,
+  Volume2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   AnimationPreset,
+  CabinScreenMode,
   FilePatch,
   LightingPreset,
   StudioAssetCategory,
   StudioSceneObject,
+  VehicleCabinConfig,
 } from '../types/workspace';
 import {
   STUDIO_PRESETS,
   buildProceduralAsset,
   disposeGroup,
 } from '../lib/studioModels';
-import { triggerBlobDownload } from '../lib/zipEngine';
+import {
+  saveBlobWithPickerOrDownload,
+  shareBlobToDeviceStorage,
+} from '../lib/zipEngine';
 
 interface Studio3DWorkspaceProps {
   objects: StudioSceneObject[];
@@ -46,9 +56,73 @@ interface Studio3DWorkspaceProps {
   darkMode: boolean;
 }
 
-type DockTab = 'scene' | 'look' | 'animate' | 'export';
+type DockTab = 'scene' | 'cabin' | 'look' | 'animate' | 'export';
+
+interface PendingSyncPrompt {
+  sourceName: string;
+  summary: string;
+  patchFields: Partial<StudioSceneObject>;
+  cabinPatch?: Partial<VehicleCabinConfig>;
+}
 
 const encoder = new TextEncoder();
+
+// Module-level WebAudio helper & drive input scratch values (zero allocations inside tick)
+let sharedAudioCtx: AudioContext | null = null;
+function playSynthesizedTruckSound(kind: 'diesel_v8' | 'air_horn' | 'turbo_whine' | 'custom_audio') {
+  try {
+    const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtor();
+    if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+    const ctx = sharedAudioCtx;
+    const now = ctx.currentTime;
+
+    if (kind === 'air_horn') {
+      [220, 277.18].forEach((freq) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.14, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.75);
+      });
+    } else if (kind === 'turbo_whine') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(920, now);
+      osc.frequency.exponentialRampToValueAtTime(2150, now + 0.35);
+      osc.frequency.exponentialRampToValueAtTime(750, now + 0.7);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.75);
+    } else {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(52, now);
+      osc.frequency.linearRampToValueAtTime(92, now + 0.28);
+      osc.frequency.linearRampToValueAtTime(58, now + 0.75);
+      gain.gain.setValueAtTime(0.13, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.8);
+    }
+  } catch {
+    // ignore WebAudio restrictions
+  }
+}
 
 export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   objects,
@@ -58,7 +132,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const glbInputRef = useRef<HTMLInputElement>(null);
+  const audioUploadRef = useRef<HTMLInputElement>(null);
   const importedGroupsRef = useRef<Map<string, THREE.Group>>(new Map());
+  const customAudioUrlRef = useRef<string | null>(null);
+
   const [selectedId, setSelectedId] = useState<string>(objects[1]?.id || objects[0]?.id || '');
   const [gizmoMode, setGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
   const [lighting, setLighting] = useState<LightingPreset>(darkMode ? 'showroom' : 'studio');
@@ -68,6 +145,18 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   const [addCategory, setAddCategory] = useState<StudioAssetCategory>('vehicle');
   const [toast, setToast] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+
+  // Controls binding & live driving state
+  const [controlsBound, setControlsBound] = useState(true);
+  const [customBindInput, setCustomBindInput] = useState('W/S Throttle · A/D Steer · H Horn · B Sleep');
+  const [pendingSync, setPendingSync] = useState<PendingSyncPrompt | null>(null);
+
+  const driveInputRef = useRef({
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+  });
 
   // Refs for stable WebGL loop without tearing down canvas
   const objectsRef = useRef(objects);
@@ -80,6 +169,8 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   lightingRef.current = lighting;
   const gizmoModeRef = useRef(gizmoMode);
   gizmoModeRef.current = gizmoMode;
+  const controlsBoundRef = useRef(controlsBound);
+  controlsBoundRef.current = controlsBound;
   const onChangeObjectsRef = useRef(onChangeObjects);
   onChangeObjectsRef.current = onChangeObjects;
 
@@ -104,8 +195,14 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2400);
+    setTimeout(() => setToast(null), 2600);
   };
+
+  useEffect(() => {
+    return () => {
+      if (customAudioUrlRef.current) URL.revokeObjectURL(customAudioUrlRef.current);
+    };
+  }, []);
 
   // Mount Three.js scene exactly once
   useEffect(() => {
@@ -123,7 +220,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     })();
 
     const width = Math.max(container.clientWidth, 320);
-    const height = Math.max(container.clientHeight, 260);
+    const height = Math.max(container.clientHeight, 220);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -142,40 +239,39 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xf1f5f9);
-    scene.fog = new THREE.Fog(0xf1f5f9, 18, 46);
+    scene.fog = new THREE.Fog(0xf1f5f9, 24, 62);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    camera.position.set(7.2, 4.6, 8.8);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 140);
+    camera.position.set(8.5, 5.2, 11.2);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 1.0, 0);
+    controls.target.set(0, 1.1, 0.6);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
-    controls.minDistance = 2.5;
-    controls.maxDistance = 32;
-    controls.maxPolarAngle = Math.PI / 2 - 0.03;
+    controls.minDistance = 0.8;
+    controls.maxDistance = 54;
+    controls.maxPolarAngle = Math.PI / 2 - 0.02;
     controls.touches = {
       ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN,
     };
     controls.update();
 
-    // 3-point warm/cool studio rig
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0xe7e5e4, 0.85);
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0xe7e5e4, 0.88);
     scene.add(hemiLight);
 
     const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.1);
-    keyLight.position.set(8, 12, 9);
+    keyLight.position.set(10, 16, 11);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 36;
-    const d = 9;
+    keyLight.shadow.camera.far = 48;
+    const d = 16;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
@@ -185,31 +281,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
-    rimLight.position.set(-8, 6, -9);
+    rimLight.position.set(-10, 8, -11);
     scene.add(rimLight);
 
-    // Subtle ground reference grid + soft contact shadow pad
-    const gridHelper = new THREE.GridHelper(24, 24, 0x94a3b8, 0xcbd5e1);
-    gridHelper.position.y = -0.01;
+    const gridHelper = new THREE.GridHelper(36, 36, 0x94a3b8, 0xcbd5e1);
+    gridHelper.position.y = -0.02;
     scene.add(gridHelper);
-
-    const shadowCanvas = document.createElement('canvas');
-    shadowCanvas.width = 256;
-    shadowCanvas.height = 256;
-    const sCtx = shadowCanvas.getContext('2d')!;
-    const grad = sCtx.createRadialGradient(128, 128, 10, 128, 128, 124);
-    grad.addColorStop(0, 'rgba(15,23,42,0.34)');
-    grad.addColorStop(1, 'rgba(15,23,42,0)');
-    sCtx.fillStyle = grad;
-    sCtx.fillRect(0, 0, 256, 256);
-    const contactTex = new THREE.CanvasTexture(shadowCanvas);
-    const contactPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 14),
-      new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false, opacity: 0.7 }),
-    );
-    contactPlane.rotation.x = -Math.PI / 2;
-    contactPlane.position.y = 0.005;
-    scene.add(contactPlane);
 
     const contentRoot = new THREE.Group();
     scene.add(contentRoot);
@@ -254,17 +331,17 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     const applyLighting = (preset: LightingPreset) => {
       if (preset === 'showroom') {
         scene.background = new THREE.Color(0x0b0f17);
-        scene.fog = new THREE.Fog(0x0b0f17, 16, 42);
+        scene.fog = new THREE.Fog(0x0b0f17, 24, 62);
         hemiLight.color.setHex(0x60a5fa);
         hemiLight.groundColor.setHex(0x0f172a);
-        hemiLight.intensity = 0.55;
+        hemiLight.intensity = 0.6;
         keyLight.color.setHex(0xf8fafc);
         keyLight.intensity = 2.0;
         rimLight.color.setHex(0x3b82f6);
         rimLight.intensity = 1.4;
       } else if (preset === 'sunset') {
         scene.background = new THREE.Color(0xfde6d2);
-        scene.fog = new THREE.Fog(0xfde6d2, 18, 44);
+        scene.fog = new THREE.Fog(0xfde6d2, 24, 62);
         hemiLight.color.setHex(0xfed7aa);
         hemiLight.groundColor.setHex(0x78716c);
         hemiLight.intensity = 0.85;
@@ -274,10 +351,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
         rimLight.intensity = 0.8;
       } else {
         scene.background = new THREE.Color(0xf1f5f9);
-        scene.fog = new THREE.Fog(0xf1f5f9, 18, 46);
+        scene.fog = new THREE.Fog(0xf1f5f9, 24, 62);
         hemiLight.color.setHex(0xdbeafe);
         hemiLight.groundColor.setHex(0xe7e5e4);
-        hemiLight.intensity = 0.9;
+        hemiLight.intensity = 0.92;
         keyLight.color.setHex(0xfff7ed);
         keyLight.intensity = 2.1;
         rimLight.color.setHex(0x93c5fd);
@@ -285,11 +362,31 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       }
     };
 
+    const applyCharacterStaticPose = (grp: THREE.Group, cfg: StudioSceneObject) => {
+      if (cfg.category !== 'character') return;
+      if (cfg.animation === 'sleep') {
+        grp.rotation.x = -Math.PI / 2;
+        grp.position.y = Math.max(cfg.position[1], 0.25);
+        grp.traverse((child) => {
+          const role = child.userData.animRole;
+          if (role === 'leftLeg' || role === 'rightLeg' || role === 'leftArm' || role === 'rightArm') {
+            child.rotation.set(0, 0, 0);
+          }
+        });
+      } else if (cfg.animation === 'sit') {
+        grp.rotation.x = 0;
+        grp.traverse((child) => {
+          const role = child.userData.animRole;
+          if (role === 'leftLeg' || role === 'rightLeg') child.rotation.set(-Math.PI / 2.2, 0, 0);
+          if (role === 'leftArm' || role === 'rightArm') child.rotation.set(-Math.PI / 2.5, 0, 0);
+        });
+      }
+    };
+
     const syncObjects = () => {
       const current = objectsRef.current;
       const validIds = new Set(current.map((o) => o.id));
 
-      // Remove deleted objects
       for (const [id, group] of assetMap.entries()) {
         if (!validIds.has(id)) {
           if (transformControls.object === group) transformControls.detach();
@@ -299,7 +396,6 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
         }
       }
 
-      // Rebuild updated objects cleanly (preserve real imported GLB/GLTF groups)
       current.forEach((cfg) => {
         const imported = importedGroupsRef.current.get(cfg.id);
         if (imported) {
@@ -328,6 +424,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
         const rebuilt = buildProceduralAsset(cfg, { isSoftwareGl, maxAnisotropy });
         rebuilt.userData.baseY = cfg.position[1];
         rebuilt.userData.baseRotY = THREE.MathUtils.degToRad(cfg.rotation[1]);
+        applyCharacterStaticPose(rebuilt, cfg);
         contentRoot.add(rebuilt);
         assetMap.set(cfg.id, rebuilt);
       });
@@ -387,7 +484,6 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     controls.addEventListener('change', requestRender);
     transformControls.addEventListener('change', requestRender);
 
-    // Click raycasting for object selection
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downPos = { x: 0, y: 0 };
@@ -412,11 +508,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
-    // Resize handling
     const handleResize = () => {
       if (!container) return;
       const w = Math.max(container.clientWidth, 320);
-      const h = Math.max(container.clientHeight, 260);
+      const h = Math.max(container.clientHeight, 220);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -425,14 +520,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     const resizeObs = new ResizeObserver(handleResize);
     resizeObs.observe(container);
 
-    // Initial scene population
     applyLighting(lightingRef.current);
     syncObjects();
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
 
-    // Animation loop
     let prevTime = performance.now();
     let elapsed = 0;
 
@@ -444,15 +537,82 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 
       if (playingRef.current) {
         elapsed += dt;
+
+        // Apply active drive controls to selected vehicle (or primary truck)
+        const di = driveInputRef.current;
+        if (controlsBoundRef.current && (di.forward || di.backward || di.left || di.right)) {
+          const curList = objectsRef.current;
+          const activeCfg =
+            curList.find((o) => o.id === selectedIdRef.current && o.category === 'vehicle') ||
+            curList.find((o) => o.category === 'vehicle');
+          const driveGrp = activeCfg ? assetMap.get(activeCfg.id) : undefined;
+          if (driveGrp && activeCfg) {
+            const steerDir = (di.left ? 1 : 0) - (di.right ? 1 : 0);
+            const throttleDir = (di.forward ? 1 : 0) - (di.backward ? 1 : 0);
+            if (steerDir !== 0 && throttleDir !== 0) {
+              driveGrp.rotation.y += steerDir * throttleDir * 1.45 * dt;
+            } else if (steerDir !== 0) {
+              driveGrp.rotation.y += steerDir * 1.1 * dt;
+            }
+            if (throttleDir !== 0) {
+              const spd = 4.8 * throttleDir * dt;
+              driveGrp.position.x = THREE.MathUtils.clamp(
+                driveGrp.position.x + Math.sin(driveGrp.rotation.y) * spd,
+                -15.5,
+                15.5,
+              );
+              driveGrp.position.z = THREE.MathUtils.clamp(
+                driveGrp.position.z + Math.cos(driveGrp.rotation.y) * spd,
+                -15.5,
+                15.5,
+              );
+              driveGrp.traverse((ch) => {
+                if (ch.userData.animRole === 'wheel') ch.rotation.x += throttleDir * 7 * dt;
+              });
+            }
+          }
+        }
+
         objectsRef.current.forEach((cfg) => {
           const grp = assetMap.get(cfg.id);
-          if (!grp || cfg.animation === 'none' || transformControls.dragging && transformControls.object === grp) {
+          if (!grp || (transformControls.dragging && transformControls.object === grp)) {
             return;
           }
           const t = elapsed * cfg.animationSpeed;
           const amp = cfg.animationAmplitude;
           const baseY = (grp.userData.baseY as number) || 0;
           const baseRotY = (grp.userData.baseRotY as number) || 0;
+
+          if (cfg.category === 'character') {
+            if (cfg.animation === 'sleep') {
+              grp.rotation.x = -Math.PI / 2;
+              grp.position.y = Math.max(baseY, 0.25);
+              grp.traverse((child) => {
+                const role = child.userData.animRole;
+                if (role === 'body') {
+                  child.scale.z = 1 + Math.sin(t * 1.8) * 0.05 * amp;
+                } else if (role === 'leftLeg' || role === 'rightLeg' || role === 'leftArm' || role === 'rightArm') {
+                  child.rotation.set(0, 0, 0);
+                }
+              });
+              return;
+            }
+            grp.rotation.x = 0;
+            if (cfg.animation === 'sit') {
+              grp.position.y = baseY;
+              grp.traverse((child) => {
+                const role = child.userData.animRole;
+                if (role === 'leftLeg' || role === 'rightLeg') child.rotation.set(-Math.PI / 2.2, 0, 0);
+                if (role === 'leftArm' || role === 'rightArm') {
+                  child.rotation.set(-Math.PI / 2.5 + Math.sin(t * 1.5) * 0.08 * amp, 0, 0);
+                }
+                if (role === 'head') child.rotation.y = Math.sin(t * 1.2) * 0.1 * amp;
+              });
+              return;
+            }
+          }
+
+          if (cfg.animation === 'none') return;
 
           if (cfg.animation === 'turntable') {
             grp.rotation.y = baseRotY + t * 0.65;
@@ -482,6 +642,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               if (role === 'rightArm') {
                 child.rotation.z = 2.35 + Math.sin(t * 5.0) * 0.35 * amp;
                 child.rotation.x = -0.2;
+              } else if (role === 'leftArm') {
+                child.rotation.set(0, 0, 0);
+              } else if (role === 'leftLeg' || role === 'rightLeg') {
+                child.rotation.set(0, 0, 0);
               } else if (role === 'head') {
                 child.rotation.y = Math.sin(t * 1.8) * 0.2 * amp;
               }
@@ -538,7 +702,6 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       controls.dispose();
       transformControls.dispose();
       envTarget.dispose();
-      contactTex.dispose();
       assetMap.forEach((grp) => disposeGroup(grp));
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
@@ -548,7 +711,6 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     };
   }, []);
 
-  // Sync object mutations into Three.js without remounting canvas
   useEffect(() => {
     const api = sceneApiRef.current;
     if (!api) return;
@@ -576,29 +738,65 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
     api.requestRender();
   }, [lighting]);
 
-  // Keyboard shortcuts for desktop/landscape users (G/R/S/H/Space/Delete)
+  // Keyboard shortcuts (plus live WASD/Arrows driving when bound)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const key = e.key.toLowerCase();
+
+      if (controlsBoundRef.current) {
+        if (key === 'w' || e.key === 'ArrowUp') {
+          driveInputRef.current.forward = true;
+          setPlaying(true);
+          return;
+        }
+        if (key === 's' || e.key === 'ArrowDown') {
+          driveInputRef.current.backward = true;
+          setPlaying(true);
+          return;
+        }
+        if (key === 'a' || e.key === 'ArrowLeft') {
+          driveInputRef.current.left = true;
+          setPlaying(true);
+          return;
+        }
+        if (key === 'd' || e.key === 'ArrowRight') {
+          driveInputRef.current.right = true;
+          setPlaying(true);
+          return;
+        }
+      }
+
       if (key === 'h') setDockOpen((v) => !v);
       else if (key === 'g') setGizmoMode('translate');
       else if (key === 'r') setGizmoMode('rotate');
-      else if (key === 's') setGizmoMode('scale');
-      else if (e.code === 'Space') {
-        e.preventDefault();
-        setPlaying((p) => !p);
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      else if (key === 'Delete' || key === 'Backspace') {
         const activeId = selectedIdRef.current;
         if (activeId) {
           importedGroupsRef.current.delete(activeId);
           onChangeObjectsRef.current((prev) => prev.filter((o) => o.id !== activeId));
           setSelectedId('');
         }
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaying((p) => !p);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (key === 'w' || e.key === 'ArrowUp') driveInputRef.current.forward = false;
+      if (key === 's' || e.key === 'ArrowDown') driveInputRef.current.backward = false;
+      if (key === 'a' || e.key === 'ArrowLeft') driveInputRef.current.left = false;
+      if (key === 'd' || e.key === 'ArrowRight') driveInputRef.current.right = false;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, []);
 
   const zoomCamera = (factor: number) => {
@@ -619,19 +817,156 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   const resetCamera = () => {
     const api = sceneApiRef.current;
     if (!api) return;
-    api.camera.position.set(9.5, 5.2, 11.2);
-    api.controls.target.set(0, 1.0, 0);
+    api.camera.position.set(8.5, 5.2, 11.2);
+    api.controls.target.set(0, 1.1, 0.6);
     api.controls.update();
     api.requestRender();
   };
 
-  const selectedObj = objects.find((o) => o.id === selectedId) || objects[0] || null;
+  const focusFullWorldMap = () => {
+    const api = sceneApiRef.current;
+    if (!api) return;
+    api.camera.position.set(0, 26, 29);
+    api.controls.target.set(0, 0, 0);
+    api.controls.update();
+    api.requestRender();
+    showToast('Full 3D World Map overview');
+  };
 
-  const updateSelected = (patch: Partial<StudioSceneObject>) => {
+  const focusTruckCabInterior = () => {
+    const api = sceneApiRef.current;
+    if (!api) return;
+    const truck =
+      (selectedObj?.presetId === 'euro_truck' ? selectedObj : null) ||
+      objects.find((o) => o.presetId === 'euro_truck') ||
+      objects.find((o) => o.category === 'vehicle');
+    if (!truck) {
+      showToast('Add a Euro Semi Truck first to view inside cabin');
+      return;
+    }
+    setSelectedId(truck.id);
+    const grp = api.assetMap.get(truck.id);
+    const p = grp ? grp.position : new THREE.Vector3(...truck.position);
+    const yaw = grp ? grp.rotation.y : THREE.MathUtils.degToRad(truck.rotation[1]);
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const toWorld = (lx: number, ly: number, lz: number) =>
+      new THREE.Vector3(p.x + lx * cos + lz * sin, p.y + ly, p.z - lx * sin + lz * cos);
+
+    // Position camera inside/beside sleeper looking forward at steering wheel & dashboard screen
+    api.camera.position.copy(toWorld(0.45, 2.48, 0.95));
+    api.controls.target.copy(toWorld(-0.12, 2.1, 2.02));
+    api.controls.update();
+    api.requestRender();
+    showToast(`Cab Interior View · ${truck.name}`);
+  };
+
+  const selectedObj = objects.find((o) => o.id === selectedId) || objects[0] || null;
+  const vehiclesList = objects.filter((o) => o.category === 'vehicle');
+
+  const promptAllVehiclesSyncIfNeeded = (
+    targetObj: StudioSceneObject,
+    summary: string,
+    patchFields: Partial<StudioSceneObject>,
+    cabinPatch?: Partial<VehicleCabinConfig>,
+  ) => {
+    if (targetObj.category === 'vehicle' && vehiclesList.length >= 2) {
+      setPendingSync({
+        sourceName: targetObj.name,
+        summary,
+        patchFields,
+        cabinPatch,
+      });
+    }
+  };
+
+  const applyPendingSyncToAll = () => {
+    if (!pendingSync) return;
+    onChangeObjects((prev) =>
+      prev.map((item) => {
+        if (item.category !== 'vehicle') return item;
+        return {
+          ...item,
+          ...pendingSync.patchFields,
+          cabinConfig: pendingSync.cabinPatch
+            ? {
+                screenMode: item.cabinConfig?.screenMode || 'split',
+                youtubeUrl: item.cabinConfig?.youtubeUrl || 'https://www.youtube.com/embed/jfKfPfyJRdk',
+                mapRegion: item.cabinConfig?.mapRegion || 'Munich — Berlin Highway',
+                audioPreset: item.cabinConfig?.audioPreset || 'diesel_v8',
+                controlScheme: item.cabinConfig?.controlScheme || 'steering_pedals',
+                ...pendingSync.cabinPatch,
+              }
+            : item.cabinConfig,
+        };
+      }),
+    );
+    showToast(`Applied "${pendingSync.summary}" to all ${vehiclesList.length} vehicles`);
+    setPendingSync(null);
+  };
+
+  const updateSelected = (
+    patch: Partial<StudioSceneObject>,
+    syncSummary?: string,
+  ) => {
     if (!selectedObj) return;
     onChangeObjects((prev) =>
       prev.map((item) => (item.id === selectedObj.id ? { ...item, ...patch } : item)),
     );
+    if (syncSummary) {
+      promptAllVehiclesSyncIfNeeded(selectedObj, syncSummary, patch);
+    }
+  };
+
+  const updateSelectedCabin = (
+    cabinPatch: Partial<VehicleCabinConfig>,
+    syncSummary?: string,
+  ) => {
+    const target =
+      selectedObj && (selectedObj.category === 'vehicle' || selectedObj.presetId === 'cabin_screen')
+        ? selectedObj
+        : vehiclesList[0] || selectedObj;
+    if (!target) return;
+
+    const mergedCabin: VehicleCabinConfig = {
+      screenMode: target.cabinConfig?.screenMode || 'split',
+      youtubeUrl: target.cabinConfig?.youtubeUrl || 'https://www.youtube.com/embed/jfKfPfyJRdk',
+      mapRegion: target.cabinConfig?.mapRegion || 'Munich — Berlin Highway',
+      audioPreset: target.cabinConfig?.audioPreset || 'diesel_v8',
+      controlScheme: target.cabinConfig?.controlScheme || 'steering_pedals',
+      ...cabinPatch,
+    };
+
+    onChangeObjects((prev) =>
+      prev.map((item) => (item.id === target.id ? { ...item, cabinConfig: mergedCabin } : item)),
+    );
+
+    // Sync Cabin Screen / Config straight into APK patch queue too
+    const screenBytes = encoder.encode(
+      JSON.stringify(
+        {
+          activeVehicle: target.name,
+          cabinConfig: mergedCabin,
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+    );
+    onInjectPatch({
+      path: 'assets/config/vehicle_screens.json',
+      kind: 'added',
+      data: screenBytes,
+      mimeType: 'application/json',
+      note: 'Updated cabin screen & vehicle audio/controls config',
+      updatedAt: Date.now(),
+      newSize: screenBytes.byteLength,
+      category: 'text',
+    });
+
+    if (syncSummary) {
+      promptAllVehiclesSyncIfNeeded(target, syncSummary, {}, cabinPatch);
+    }
   };
 
   const addPresetToScene = (presetId: string) => {
@@ -643,7 +978,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       const nonBaseCount = objects.filter((o) => o.category !== 'interior').length;
       const laneIdx = nonBaseCount % 3;
       const rowIdx = Math.floor(nonBaseCount / 3);
-      const offsetX = Number(((laneIdx - 1) * 3.8).toFixed(2));
+      const offsetX = Number(((laneIdx - 1) * 4.2).toFixed(2));
       const offsetZ = Number((preset.id === 'cargo_trailer' ? -3.4 - rowIdx * 2.8 : rowIdx * 3.4).toFixed(2));
       spawnPos = [offsetX, 0, offsetZ];
     }
@@ -664,10 +999,142 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       animationSpeed: 1,
       animationAmplitude: 1,
       visible: true,
+      cabinConfig:
+        preset.category === 'vehicle' || preset.id === 'cabin_screen'
+          ? {
+              screenMode: 'split',
+              youtubeUrl: 'https://www.youtube.com/embed/jfKfPfyJRdk',
+              mapRegion: 'Munich — Berlin Highway',
+              audioPreset: 'diesel_v8',
+              controlScheme: 'steering_pedals',
+            }
+          : undefined,
     };
     onChangeObjects((prev) => [...prev, newObj]);
     setSelectedId(newId);
     showToast(`Added ${preset.label} to scene`);
+  };
+
+  const handleLieDriverOnBed = () => {
+    const sleeper = objects.find((o) => o.presetId === 'sleeping_bunk');
+    const driver = objects.find((o) => o.category === 'character');
+    const targetPos: [number, number, number] = sleeper
+      ? [sleeper.position[0], 0.74, sleeper.position[2] + 0.72]
+      : [4.2, 0.74, 2.12];
+
+    if (!sleeper) {
+      addPresetToScene('sleeping_bunk');
+    }
+
+    if (driver) {
+      onChangeObjects((prev) =>
+        prev.map((o) =>
+          o.id === driver.id
+            ? { ...o, position: targetPos, rotation: [0, 0, 0], animation: 'sleep' }
+            : o,
+        ),
+      );
+      setSelectedId(driver.id);
+    } else {
+      const id = `obj-driver-sleep-${Date.now().toString(36).slice(-4)}`;
+      onChangeObjects((prev) => [
+        ...prev,
+        {
+          id,
+          name: 'Resting Driver',
+          category: 'character',
+          presetId: 'street_racer',
+          position: targetPos,
+          rotation: [0, 0, 0],
+          scale: 1,
+          primaryColor: '#18181b',
+          secondaryColor: '#2563eb',
+          roughness: 0.55,
+          metalness: 0.25,
+          emissiveIntensity: 0.7,
+          animation: 'sleep',
+          animationSpeed: 1,
+          animationAmplitude: 1,
+          visible: true,
+        },
+      ]);
+      setSelectedId(id);
+    }
+
+    setPlaying(true);
+    const api = sceneApiRef.current;
+    if (api) {
+      api.camera.position.set(targetPos[0] + 3.2, 2.4, targetPos[2] + 2.6);
+      api.controls.target.set(targetPos[0], 0.7, targetPos[2] - 0.5);
+      api.controls.update();
+      api.requestRender();
+    }
+    showToast('Driver lying on Sleeper Bed (sleep animation active)');
+  };
+
+  const handleBindAndConnectControls = () => {
+    setControlsBound(true);
+    setPlaying(true);
+    const target =
+      selectedObj?.category === 'vehicle' ? selectedObj : vehiclesList[0] || selectedObj;
+    const scheme = target?.cabinConfig?.controlScheme || 'steering_pedals';
+    const data = encoder.encode(
+      JSON.stringify(
+        {
+          autoConnected: true,
+          controlScheme: scheme,
+          bindings: customBindInput,
+          appliedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+    );
+    onInjectPatch({
+      path: 'assets/config/controls_binding.json',
+      kind: 'added',
+      data,
+      mimeType: 'application/json',
+      note: `Bound live controls (${scheme})`,
+      updatedAt: Date.now(),
+      newSize: data.byteLength,
+      category: 'text',
+    });
+    showToast('Controls auto-connected! Use W/A/S/D or touch D-pad to drive');
+    if (target) {
+      promptAllVehiclesSyncIfNeeded(
+        target,
+        `Controls Binding (${customBindInput.slice(0, 28)})`,
+        {},
+        { controlScheme: scheme },
+      );
+    }
+  };
+
+  const handleUploadCustomAudio = async (file: File) => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const path = `assets/audio/${cleanName}`;
+    onInjectPatch({
+      path,
+      kind: 'added',
+      data: bytes,
+      mimeType: file.type || 'audio/mpeg',
+      note: `Added custom truck audio ${file.name}`,
+      updatedAt: Date.now(),
+      newSize: bytes.byteLength,
+      category: 'audio',
+    });
+    if (customAudioUrlRef.current) URL.revokeObjectURL(customAudioUrlRef.current);
+    const url = URL.createObjectURL(new Blob([bytes as unknown as BlobPart], { type: file.type || 'audio/mpeg' }));
+    customAudioUrlRef.current = url;
+    new Audio(url).play().catch(() => {});
+
+    updateSelectedCabin(
+      { audioFilePath: path, audioPreset: 'custom_audio' },
+      `Custom Audio (${file.name})`,
+    );
+    showToast(`Added ${path} to APK & playing preview`);
   };
 
   const deleteSelected = () => {
@@ -686,7 +1153,6 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       (gltf) => {
         const root = new THREE.Group();
         const model = gltf.scene;
-        // Ground imported model cleanly at bottom-center y=0
         const box = new THREE.Box3().setFromObject(model);
         const size = new THREE.Vector3();
         const center = new THREE.Vector3();
@@ -812,8 +1278,9 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
       api.transformControls.getHelper().visible = prevGizmoVis;
       if (!blob) return;
       if (downloadOnly) {
-        triggerBlobDownload(blob, 'studio_preview.png');
-        showToast('Downloaded studio_preview.png');
+        const shared = await shareBlobToDeviceStorage(blob, 'studio_preview.png');
+        if (!shared) await saveBlobWithPickerOrDownload(blob, 'studio_preview.png');
+        showToast('Saved studio_preview.png to Internal Storage');
       } else {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         onInjectPatch({
@@ -832,20 +1299,31 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
   };
 
   const filteredPresets = STUDIO_PRESETS.filter((p) => p.category === addCategory);
+  const cabinTarget =
+    selectedObj && (selectedObj.category === 'vehicle' || selectedObj.presetId === 'cabin_screen')
+      ? selectedObj
+      : vehiclesList[0] || selectedObj;
+  const activeCabin: VehicleCabinConfig = cabinTarget?.cabinConfig || {
+    screenMode: 'split',
+    youtubeUrl: 'https://www.youtube.com/embed/jfKfPfyJRdk',
+    mapRegion: 'Munich — Berlin Highway',
+    audioPreset: 'diesel_v8',
+    controlScheme: 'steering_pedals',
+  };
 
   return (
     <div className="relative min-h-0 flex-1 overflow-hidden bg-neutral-100 dark:bg-neutral-950">
-      {/* Isolated WebGL canvas container (zero sibling React HUD inside) */}
+      {/* Isolated WebGL canvas container */}
       <div ref={mountRef} className="h-full w-full" />
 
       {/* Minimal Top-Left Scene Spec */}
-      <div className="pointer-events-none absolute left-4 top-4 rounded-lg border border-neutral-200/90 bg-white/95 px-3 py-1.5 text-xs text-neutral-700 shadow-sm dark:border-neutral-800 dark:bg-neutral-950/92 dark:text-neutral-200">
+      <div className="pointer-events-none absolute left-3 top-3 rounded-lg border border-neutral-200/90 bg-white/95 px-2.5 py-1 text-[11px] text-neutral-700 shadow-sm dark:border-neutral-800 dark:bg-neutral-950/92 dark:text-neutral-200">
         <span className="font-semibold text-neutral-950 dark:text-white">3D Studio</span>
-        <span className="mx-2 text-neutral-300 dark:text-neutral-700">·</span>
+        <span className="mx-1.5 text-neutral-300 dark:text-neutral-700">·</span>
         <span className="tabular-nums">{objects.length} objects</span>
         {selectedObj && (
           <>
-            <span className="mx-2 text-neutral-300 dark:text-neutral-700">·</span>
+            <span className="mx-1.5 text-neutral-300 dark:text-neutral-700">·</span>
             <span className="text-blue-600 dark:text-blue-400">{selectedObj.name}</span>
           </>
         )}
@@ -853,30 +1331,63 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
 
       {/* Transient Feedback Notice */}
       {toast && (
-        <div className="pointer-events-none absolute right-4 top-4 rounded-lg border border-blue-200 bg-white px-3.5 py-2 text-xs font-medium text-blue-700 shadow-sm dark:border-blue-900 dark:bg-neutral-900 dark:text-blue-300">
+        <div className="pointer-events-none absolute right-3 top-3 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 shadow-sm dark:border-blue-900 dark:bg-neutral-900 dark:text-blue-300">
           {toast}
         </div>
       )}
 
-      {/* Unified Collapsible Bottom Dock (Zero Mid-Screen Side Clutter, No backdrop-filter over WebGL) */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col items-center px-3">
+      {/* Auto-Sync to All Vehicles Confirmation Modal */}
+      {pendingSync && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900">
+            <h3 className="text-sm font-semibold text-neutral-950 dark:text-white">
+              Apply Change to All Vehicles?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
+              You updated <strong>{pendingSync.summary}</strong> on{' '}
+              <strong>{pendingSync.sourceName}</strong>. There are{' '}
+              <strong>{vehiclesList.length} vehicles</strong> in this scene. Apply &amp; fix this setup across all other vehicles automatically?
+            </p>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingSync(null)}
+                className="rounded-md border border-neutral-300 px-3.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              >
+                No — This Vehicle Only
+              </button>
+              <button
+                type="button"
+                onClick={applyPendingSyncToAll}
+                className="rounded-md bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                Yes — Fix All {vehiclesList.length} Vehicles
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Collapsible Bottom Dock */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-2 flex flex-col items-center px-2 sm:px-3">
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}
-          className="pointer-events-auto mb-1.5 inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white/95 px-3 py-1 text-[11px] font-medium text-neutral-700 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900/95 dark:text-neutral-200"
+          className="pointer-events-auto mb-1 inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white/95 px-3 py-1 text-[11px] font-medium text-neutral-700 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900/95 dark:text-neutral-200"
         >
           {dockOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
           {dockOpen ? 'Hide Controls' : 'Show Controls'}
         </button>
 
         {dockOpen && (
-          <div className="pointer-events-auto w-full max-w-[940px] rounded-xl border border-neutral-200 bg-white/95 shadow-lg dark:border-neutral-800 dark:bg-neutral-950/95">
-            {/* Dock Tab Row */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
-              <div className="flex items-center gap-1">
+          <div className="pointer-events-auto w-full max-w-[980px] rounded-xl border border-neutral-200 bg-white/95 shadow-lg dark:border-neutral-800 dark:bg-neutral-950/95">
+            {/* Dock Tab Row + Camera / Gizmo Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-neutral-200 px-2.5 py-1.5 dark:border-neutral-800">
+              <div className="flex items-center gap-1 overflow-x-auto">
                 {(
                   [
                     { id: 'scene', label: 'Scene' },
+                    { id: 'cabin', label: 'Cabin & Controls' },
                     { id: 'look', label: 'Materials' },
                     { id: 'animate', label: 'Animate' },
                     { id: 'export', label: 'Export to APK' },
@@ -886,7 +1397,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setDockTab(tab.id)}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                       dockTab === tab.id
                         ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
                         : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800'
@@ -897,12 +1408,31 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  title="Overview Full 3D World Map"
+                  onClick={focusFullWorldMap}
+                  className="inline-flex items-center gap-1 rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-700 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:text-neutral-200 whitespace-nowrap"
+                >
+                  <MapIcon className="h-3 w-3" />
+                  Full Map
+                </button>
+                <button
+                  type="button"
+                  title="Inspect Inside Truck Cab & Dashboard Screen"
+                  onClick={focusTruckCabInterior}
+                  className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
+                >
+                  <MonitorPlay className="h-3 w-3" />
+                  Cab View
+                </button>
+                <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
                 <button
                   type="button"
                   title="Move (G)"
                   onClick={() => setGizmoMode('translate')}
-                  className={`rounded p-1.5 ${
+                  className={`rounded p-1 ${
                     gizmoMode === 'translate'
                       ? 'bg-blue-600 text-white'
                       : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
@@ -914,7 +1444,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   type="button"
                   title="Rotate (R)"
                   onClick={() => setGizmoMode('rotate')}
-                  className={`rounded p-1.5 ${
+                  className={`rounded p-1 ${
                     gizmoMode === 'rotate'
                       ? 'bg-blue-600 text-white'
                       : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
@@ -926,7 +1456,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   type="button"
                   title="Scale (S)"
                   onClick={() => setGizmoMode('scale')}
-                  className={`rounded p-1.5 ${
+                  className={`rounded p-1 ${
                     gizmoMode === 'scale'
                       ? 'bg-blue-600 text-white'
                       : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
@@ -934,12 +1464,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 >
                   <Scaling className="h-3.5 w-3.5" />
                 </button>
-                <span className="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+                <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
                 <button
                   type="button"
                   title="Zoom In"
                   onClick={() => zoomCamera(0.8)}
-                  className="rounded p-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  className="rounded p-1 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
@@ -947,7 +1477,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   type="button"
                   title="Zoom Out"
                   onClick={() => zoomCamera(1.25)}
-                  className="rounded p-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  className="rounded p-1 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
@@ -955,15 +1485,15 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   type="button"
                   title="Reset Camera View"
                   onClick={resetCamera}
-                  className="rounded p-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  className="rounded p-1 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
-                <span className="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+                <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
                 <button
                   type="button"
                   onClick={() => setPlaying((p) => !p)}
-                  className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
+                  className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
                 >
                   {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                   {playing ? 'Pause' : 'Play'}
@@ -972,11 +1502,10 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
             </div>
 
             {/* Dock Body */}
-            <div className="max-h-40 overflow-y-auto px-3 py-3 text-xs">
+            <div className="max-h-36 overflow-y-auto px-3 py-2.5 text-xs sm:max-h-44">
               {dockTab === 'scene' && (
-                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                  {/* Active objects list */}
-                  <div className="flex flex-wrap gap-1.5 md:max-w-[44%]">
+                <div className="flex flex-col gap-2.5 md:flex-row md:items-start md:justify-between">
+                  <div className="flex flex-wrap gap-1 md:max-w-[42%]">
                     {objects.map((o) => {
                       const active = o.id === selectedObj?.id;
                       return (
@@ -1022,13 +1551,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                     })}
                   </div>
 
-                  {/* Quick Add Preset Picker */}
                   <div className="flex flex-1 flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
                         onClick={() => addPresetToScene('euro_truck')}
-                        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700 whitespace-nowrap"
                       >
                         <Plus className="h-3 w-3" />
                         Add Truck
@@ -1036,25 +1564,40 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => addPresetToScene('cargo_trailer')}
-                        className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-[11px] font-medium text-neutral-900 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-[11px] font-medium text-neutral-900 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
                       >
                         <Plus className="h-3 w-3" />
-                        Add Trailer
+                        Trailer
                       </button>
-                      <span className="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
+                      <button
+                        type="button"
+                        onClick={() => addPresetToScene('sleeping_bunk')}
+                        className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-[11px] font-medium text-neutral-900 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
+                      >
+                        <BedDouble className="h-3 w-3" />
+                        Sleep Bed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleLieDriverOnBed}
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
+                      >
+                        Lie Driver on Bed
+                      </button>
+                      <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
                       {(
                         [
                           { id: 'vehicle', label: 'Vehicles' },
-                          { id: 'interior', label: 'Bases' },
+                          { id: 'interior', label: 'Maps & Bases' },
                           { id: 'character', label: 'Drivers' },
-                          { id: 'prop', label: 'Props' },
+                          { id: 'prop', label: 'Beds & Props' },
                         ] as const
                       ).map((cat) => (
                         <button
                           key={cat.id}
                           type="button"
                           onClick={() => setAddCategory(cat.id)}
-                          className={`rounded px-2 py-1 text-[11px] font-medium ${
+                          className={`rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
                             addCategory === cat.id
                               ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
                               : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
@@ -1066,7 +1609,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => glbInputRef.current?.click()}
-                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
+                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
                       >
                         <Upload className="h-3 w-3" />
                         Import .glb/.gltf
@@ -1083,13 +1626,13 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                         }}
                       />
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1">
                       {filteredPresets.map((p) => (
                         <button
                           key={p.id}
                           type="button"
                           onClick={() => addPresetToScene(p.id)}
-                          className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
                         >
                           <Plus className="h-3 w-3" />
                           {p.label}
@@ -1100,14 +1643,252 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                 </div>
               )}
 
+              {dockTab === 'cabin' && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  {/* Screen: Map + YouTube */}
+                  <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-neutral-900 dark:text-neutral-100">
+                        Cabin Screen ({cabinTarget?.name || 'Truck'})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={focusTruckCabInterior}
+                        className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        Look Inside
+                      </button>
+                    </div>
+                    <div className="flex gap-1">
+                      {(
+                        [
+                          { id: 'map', label: 'Map' },
+                          { id: 'youtube', label: 'YouTube' },
+                          { id: 'split', label: 'Split Map+YT' },
+                        ] as Array<{ id: CabinScreenMode; label: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            updateSelectedCabin({ screenMode: m.id }, `Cabin Screen: ${m.label}`)
+                          }
+                          className={`flex-1 rounded px-2 py-1 text-[11px] font-medium ${
+                            activeCabin.screenMode === m.id
+                              ? 'bg-blue-600 text-white'
+                              : 'border border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={activeCabin.youtubeUrl}
+                      onChange={(e) => updateSelectedCabin({ youtubeUrl: e.target.value })}
+                      onBlur={() =>
+                        cabinTarget &&
+                        promptAllVehiclesSyncIfNeeded(
+                          cabinTarget,
+                          'YouTube Screen URL',
+                          {},
+                          { youtubeUrl: activeCabin.youtubeUrl },
+                        )
+                      }
+                      placeholder="YouTube embed/watch URL"
+                      className="w-full rounded border border-neutral-200 bg-white px-2 py-1 font-mono text-[11px] text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                    />
+                  </div>
+
+                  {/* Audio & Engine Horn */}
+                  <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-neutral-900 dark:text-neutral-100">
+                        Audio &amp; Horn
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => audioUploadRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-800 hover:border-blue-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                      >
+                        <Upload className="h-3 w-3" />
+                        Upload Audio
+                      </button>
+                      <input
+                        ref={audioUploadRef}
+                        type="file"
+                        accept="audio/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleUploadCustomAudio(f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </div>
+                    <div className="flex gap-1">
+                      {(
+                        [
+                          { id: 'diesel_v8', label: 'V8 Engine' },
+                          { id: 'air_horn', label: 'Air Horn' },
+                          { id: 'turbo_whine', label: 'Turbo' },
+                        ] as const
+                      ).map((snd) => (
+                        <button
+                          key={snd.id}
+                          type="button"
+                          onClick={() => {
+                            playSynthesizedTruckSound(snd.id);
+                            updateSelectedCabin({ audioPreset: snd.id }, `Audio (${snd.label})`);
+                          }}
+                          className={`inline-flex flex-1 items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+                            activeCabin.audioPreset === snd.id
+                              ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
+                              : 'border border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
+                          }`}
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          {snd.label}
+                        </button>
+                      ))}
+                    </div>
+                    {activeCabin.audioFilePath && (
+                      <p className="truncate text-[11px] text-blue-600 dark:text-blue-400">
+                        Loaded: {activeCabin.audioFilePath}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Controls Auto-Connect & Live Drive Pad */}
+                  <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 font-semibold text-neutral-900 dark:text-neutral-100">
+                        <Gamepad2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        Live Controls
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleBindAndConnectControls}
+                        className="rounded bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700"
+                      >
+                        Bind &amp; Connect
+                      </button>
+                    </div>
+                    <div className="flex gap-1">
+                      {(
+                        [
+                          { id: 'steering_pedals', label: 'Steering' },
+                          { id: 'touch_arrows', label: 'Arrows' },
+                          { id: 'gamepad_wasd', label: 'WASD' },
+                        ] as const
+                      ).map((sc) => (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => {
+                            setControlsBound(true);
+                            updateSelectedCabin(
+                              { controlScheme: sc.id },
+                              `Control Scheme (${sc.label})`,
+                            );
+                          }}
+                          className={`flex-1 rounded px-1.5 py-1 text-[11px] font-medium ${
+                            activeCabin.controlScheme === sc.id
+                              ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
+                              : 'border border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
+                          }`}
+                        >
+                          {sc.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={customBindInput}
+                        onChange={(e) => setCustomBindInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleBindAndConnectControls();
+                        }}
+                        className="min-w-0 flex-1 rounded border border-neutral-200 bg-white px-2 py-1 text-[11px] text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                      />
+                    </div>
+                    {/* On-screen Touch Drive buttons for Mobile Landscape */}
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onPointerDown={() => {
+                          setPlaying(true);
+                          driveInputRef.current.left = true;
+                        }}
+                        onPointerUp={() => (driveInputRef.current.left = false)}
+                        onPointerLeave={() => (driveInputRef.current.left = false)}
+                        className="flex-1 select-none rounded border border-neutral-300 bg-white py-1 text-[11px] font-semibold active:bg-blue-600 active:text-white dark:border-neutral-700 dark:bg-neutral-950"
+                      >
+                        Left
+                      </button>
+                      <button
+                        type="button"
+                        onPointerDown={() => {
+                          setPlaying(true);
+                          driveInputRef.current.forward = true;
+                        }}
+                        onPointerUp={() => (driveInputRef.current.forward = false)}
+                        onPointerLeave={() => (driveInputRef.current.forward = false)}
+                        className="flex-1 select-none rounded bg-blue-600 py-1 text-[11px] font-semibold text-white active:bg-blue-700"
+                      >
+                        Drive
+                      </button>
+                      <button
+                        type="button"
+                        onPointerDown={() => {
+                          setPlaying(true);
+                          driveInputRef.current.backward = true;
+                        }}
+                        onPointerUp={() => (driveInputRef.current.backward = false)}
+                        onPointerLeave={() => (driveInputRef.current.backward = false)}
+                        className="flex-1 select-none rounded border border-neutral-300 bg-white py-1 text-[11px] font-semibold active:bg-blue-600 active:text-white dark:border-neutral-700 dark:bg-neutral-950"
+                      >
+                        Rev
+                      </button>
+                      <button
+                        type="button"
+                        onPointerDown={() => {
+                          setPlaying(true);
+                          driveInputRef.current.right = true;
+                        }}
+                        onPointerUp={() => (driveInputRef.current.right = false)}
+                        onPointerLeave={() => (driveInputRef.current.right = false)}
+                        className="flex-1 select-none rounded border border-neutral-300 bg-white py-1 text-[11px] font-semibold active:bg-blue-600 active:text-white dark:border-neutral-700 dark:bg-neutral-950"
+                      >
+                        Right
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => playSynthesizedTruckSound('air_horn')}
+                        className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                      >
+                        Horn
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {dockTab === 'look' && selectedObj && (
-                <div className="flex flex-wrap items-center gap-5">
+                <div className="flex flex-wrap items-center gap-4">
                   <label className="flex items-center gap-2 text-neutral-600 dark:text-neutral-400">
                     <span>Primary</span>
                     <input
                       type="color"
                       value={selectedObj.primaryColor}
                       onChange={(e) => updateSelected({ primaryColor: e.target.value })}
+                      onBlur={() =>
+                        promptAllVehiclesSyncIfNeeded(selectedObj, 'Primary Paint Color', {
+                          primaryColor: selectedObj.primaryColor,
+                        })
+                      }
                       className="h-7 w-9 rounded border border-neutral-300 bg-transparent dark:border-neutral-700"
                     />
                   </label>
@@ -1117,6 +1898,11 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       type="color"
                       value={selectedObj.secondaryColor}
                       onChange={(e) => updateSelected({ secondaryColor: e.target.value })}
+                      onBlur={() =>
+                        promptAllVehiclesSyncIfNeeded(selectedObj, 'Accent Paint Color', {
+                          secondaryColor: selectedObj.secondaryColor,
+                        })
+                      }
                       className="h-7 w-9 rounded border border-neutral-300 bg-transparent dark:border-neutral-700"
                     />
                   </label>
@@ -1146,7 +1932,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                     />
                     <span className="w-8 font-mono tabular-nums">{selectedObj.metalness.toFixed(2)}</span>
                   </label>
-                  <div className="flex items-center gap-1 border-l border-neutral-200 pl-4 dark:border-neutral-700">
+                  <div className="flex items-center gap-1 border-l border-neutral-200 pl-3 dark:border-neutral-700">
                     {(['studio', 'sunset', 'showroom'] as const).map((lp) => (
                       <button
                         key={lp}
@@ -1162,24 +1948,55 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       </button>
                     ))}
                   </div>
+                  {selectedObj.category === 'vehicle' && vehiclesList.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        promptAllVehiclesSyncIfNeeded(selectedObj, 'Paint & Finish', {
+                          primaryColor: selectedObj.primaryColor,
+                          secondaryColor: selectedObj.secondaryColor,
+                          roughness: selectedObj.roughness,
+                          metalness: selectedObj.metalness,
+                        })
+                      }
+                      className="ml-auto rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+                    >
+                      Sync Finish to All Vehicles
+                    </button>
+                  )}
                 </div>
               )}
 
               {dockTab === 'animate' && selectedObj && (
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-3">
                   <div className="flex flex-wrap gap-1">
-                    {(['none', 'turntable', 'drive', 'walk', 'wave', 'idle', 'pulse'] as AnimationPreset[]).map((a) => (
+                    {(
+                      [
+                        'none',
+                        'drive',
+                        'turntable',
+                        'walk',
+                        'wave',
+                        'sit',
+                        'sleep',
+                        'idle',
+                        'pulse',
+                      ] as AnimationPreset[]
+                    ).map((a) => (
                       <button
                         key={a}
                         type="button"
-                        onClick={() => updateSelected({ animation: a })}
-                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium capitalize ${
+                        onClick={() => {
+                          setPlaying(true);
+                          updateSelected({ animation: a }, `Animation: ${a}`);
+                        }}
+                        className={`rounded-md border px-2 py-1 text-[11px] font-medium capitalize ${
                           selectedObj.animation === a
                             ? 'border-blue-600 bg-blue-600 text-white'
                             : 'border-neutral-200 bg-white text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300'
                         }`}
                       >
-                        {a}
+                        {a === 'sleep' ? 'Sleep (Lie Down)' : a === 'sit' ? 'Sit (Drive)' : a}
                       </button>
                     ))}
                   </div>
@@ -1192,7 +2009,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       step={0.1}
                       value={selectedObj.animationSpeed}
                       onChange={(e) => updateSelected({ animationSpeed: Number(e.target.value) })}
-                      className="w-24 accent-blue-600"
+                      className="w-20 accent-blue-600"
                     />
                     <span className="font-mono tabular-nums">{selectedObj.animationSpeed.toFixed(1)}×</span>
                   </label>
@@ -1205,7 +2022,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                       step={0.1}
                       value={selectedObj.scale}
                       onChange={(e) => updateSelected({ scale: Number(e.target.value) })}
-                      className="w-24 accent-blue-600"
+                      className="w-20 accent-blue-600"
                     />
                     <span className="font-mono tabular-nums">{selectedObj.scale.toFixed(1)}×</span>
                   </label>
@@ -1213,12 +2030,12 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
               )}
 
               {dockTab === 'export' && (
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={exporting}
                     onClick={handleExportGlbToApk}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
                   >
                     <PackagePlus className="h-3.5 w-3.5" />
                     {exporting ? 'Exporting GLB…' : 'Export GLB Model to APK'}
@@ -1226,7 +2043,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={handleExportSceneJson}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
                   >
                     <FileJson className="h-3.5 w-3.5" />
                     Save Scene &amp; Anim JSON
@@ -1234,7 +2051,7 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCapturePng(false)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 whitespace-nowrap"
                   >
                     <Camera className="h-3.5 w-3.5" />
                     Bake Snapshot Texture to APK
@@ -1242,9 +2059,9 @@ export const Studio3DWorkspace: React.FC<Studio3DWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCapturePng(true)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 whitespace-nowrap"
                   >
-                    Download PNG
+                    Save PNG to Storage
                   </button>
                 </div>
               )}

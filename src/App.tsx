@@ -182,21 +182,21 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white text-neutral-950 dark:bg-neutral-950 dark:text-neutral-100">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-neutral-200 bg-white px-4 dark:border-neutral-800 dark:bg-neutral-950 md:gap-8 md:px-5">
+      {/* Strict 3-Zone Top Bar (Compact on Mobile Landscape) */}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-white px-3 dark:border-neutral-800 dark:bg-neutral-950 sm:h-12 md:gap-6 md:px-5">
         {/* Zone 1: Single-line Wordmark */}
         <button
           type="button"
           onClick={() => {
             if (archive) setActiveTab('files');
           }}
-          className="text-base font-bold tracking-tight text-neutral-950 dark:text-white whitespace-nowrap shrink-0"
+          className="text-sm font-bold tracking-tight text-neutral-950 dark:text-white whitespace-nowrap shrink-0 sm:text-base"
         >
           ApkForge
         </button>
 
         {/* Zone 2: Clean Single-Line Nav Links */}
-        <nav className="flex min-w-0 items-center gap-4 overflow-x-auto text-sm font-medium md:gap-6">
+        <nav className="flex min-w-0 items-center gap-3 overflow-x-auto text-xs font-medium sm:text-sm md:gap-6">
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
             return (
@@ -212,7 +212,7 @@ export default function App() {
               >
                 {item.label}
                 {isActive && (
-                  <span className="absolute inset-x-0 -bottom-[17px] h-[2px] bg-blue-600 dark:bg-blue-500" />
+                  <span className="absolute inset-x-0 -bottom-[9px] h-[2px] bg-blue-600 dark:bg-blue-500 sm:-bottom-[11px]" />
                 )}
               </button>
             );
@@ -220,20 +220,20 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Theme Switch + Primary Import Action */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             aria-label="Toggle color theme"
             onClick={() => setDarkMode((d) => !d)}
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-neutral-200 text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-900 dark:hover:text-white"
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-neutral-200 text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-950 dark:border-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-900 dark:hover:text-white sm:h-8 sm:w-8"
           >
-            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {darkMode ? <Sun className="h-3.5 w-3.5 sm:h-4 sm:w-4" /> : <Moon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-950 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-950 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-neutral-800 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200 whitespace-nowrap shrink-0 sm:px-3.5 sm:py-1.5"
           >
             <Upload className="h-3.5 w-3.5" />
             Import APK

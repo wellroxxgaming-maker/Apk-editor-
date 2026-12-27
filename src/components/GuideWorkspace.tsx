@@ -47,9 +47,14 @@ const GUIDE_SECTIONS: GuideSection[] = [
           'Files ടാബിലെ ഇടതുവശത്തെ Extract All ബട്ടൺ അമർത്തിയാൽ APK-യിലെ മുഴുവൻ ഫയലുകളും (നിങ്ങൾ എഡിറ്റ് ചെയ്ത മാറ്റങ്ങൾ സഹിതം) ഒരൊറ്റ .zip ആയി ഡൗൺലോഡ് ചെയ്യാം. assets/ മാത്രം വേണമെങ്കിൽ assets/ ബട്ടൺ ഉപയോഗിക്കുക.',
       },
       {
-        heading: 'Single File Export & Replace',
+        heading: 'Texture Photos Gallery & APK Structure Map',
         detail:
-          'ഏത് ഫയലും തിരഞ്ഞെടുത്ത ശേഷം മുകളിലെ Extract വഴി ഡൗൺലോഡ് ചെയ്യാനും Replace വഴി പകരം പുതിയ ഫയൽ അവിടെത്തന്നെ ഇടാനും കഴിയും.',
+          'Files ടാബിലെ Texture Photos അമർത്തിയാൽ ഗെയിമിലെ എല്ലാ ചിത്രങ്ങളും (PNG/JPG/WebP) ഫോട്ടോ തമ്പ്‌നെയിലുകളായി കാണാനും Scan Unity Bundles വഴി ബണ്ടിലുകളിലെ ഫോട്ടോകൾ എടുക്കാനും കഴിയും. APK Map വഴി ഗെയിമിന്റെ മുഴുവൻ ഫോൾഡർ ഘടനയും കാണാം.',
+      },
+      {
+        heading: 'Save / Share Directly to Internal Storage',
+        detail:
+          'ഏത് ഫയലും, Extract All .zip ഫയലും, Build ചെയ്ത APK-യും Export ചെയ്യുമ്പോൾ വരുന്ന Save / Share to Internal Storage ബട്ടൺ ഉപയോഗിച്ച് ഫോണിലെ Files / Downloads / ZArchiver ഫോൾഡറിലേക്ക് നേരിട്ട് സേവ് ചെയ്യാം.',
       },
     ],
     note: 'Honest limit: Compiled C# / Java / IL2CPP machine code (.so, .dex) cannot be converted back to clean editable source code inside a browser. Extract All gives you every resource, config, texture, audio, bundle, and raw binary file.',
@@ -58,24 +63,19 @@ const GUIDE_SECTIONS: GuideSection[] = [
     id: 'manifest-arsc',
     icon: <FileCode2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />,
     titleEn: '2. AndroidManifest.xml & resources.arsc',
-    titleMl: 'മനിഫെസ്റ്റ് എഡിറ്റ്, എക്സ്പോർട്ട് & റീപ്ലേസ്',
+    titleMl: 'മനിഫെസ്റ്റ് എഡിറ്റ്, എക്സ്പോർട്ട് & ഇൻ-പ്ലേസ് റീപ്ലേസ്',
     targetTab: 'files',
     actionLabel: 'Open Manifest',
     points: [
       {
-        heading: 'One-tap jump buttons',
+        heading: 'One-tap Manifest & Replace Manifest',
         detail:
-          'Files ടാബിന്റെ മുകളിലുള്ള Manifest അല്ലെങ്കിൽ Resources ബട്ടണിൽ ക്ലിക്ക് ചെയ്താൽ AndroidManifest.xml ഉം resources.arsc ഉം നേരിട്ട് തുറക്കും.',
+          'Files ടാബിന്റെ മുകളിലുള്ള Manifest ബട്ടൺ വഴി AndroidManifest.xml തുറക്കാം; Replace Manifest അമർത്തി ഫോണിന്റെ Internal Storage-ൽ നിന്നുള്ള ഫയൽ അവിടെത്തന്നെ പകരമായി ഇടാം.',
       },
       {
-        heading: 'Binary String Pool Editor',
+        heading: 'Binary String Pool Editor & Structure Scan',
         detail:
-          'Strings ടാബിൽ ആപ്പിന്റെ പേര്, പെർമിഷൻ സ്ട്രിംഗുകൾ, ലേബലുകൾ എന്നിവ സെർച്ച് ചെയ്ത് തിരുത്താം. Apply Strings to APK അമർത്തുമ്പോൾ UTF-8 / UTF-16LE ഓഫ്‌സെറ്റുകളും 4-byte അലൈൻമെന്റും ഓട്ടോമാറ്റിക് ആയി റീബിൽഡ് ചെയ്യും.',
-      },
-      {
-        heading: 'Replace compiled Manifest in place',
-        detail:
-          'പുറത്തുനിന്ന് തയ്യാറാക്കിയ AndroidManifest.xml തിരികെ ഇടാൻ മുകളിലെ Replace ബട്ടൺ ക്ലിക്ക് ചെയ്ത് ഫയൽ തിരഞ്ഞെടുത്താൽ മതി.',
+          'Strings ടാബിൽ ആപ്പിന്റെ പേരും പെർമിഷൻ സ്ട്രിംഗുകളും മാറ്റാം. Structure ടാബിൽ ബൈനറി / യൂണിറ്റി ഫയലുകളുടെ അകത്തുള്ള എംബഡഡ് ഫോട്ടോകളും അസറ്റ് പാത്തുകളും പരിശോധിക്കാം.',
       },
     ],
   },
@@ -113,24 +113,24 @@ const GUIDE_SECTIONS: GuideSection[] = [
     actionLabel: 'Open 3D Studio',
     points: [
       {
-        heading: 'Build the ground base first',
+        heading: 'Full 3D World Map & Truck Interior Cab View',
         detail:
-          'Scene ഡോക്കിലെ Bases ബട്ടണിൽ നിന്ന് Highway Road Base അല്ലെങ്കിൽ Truck Yard Base ചേർക്കുക. അതിന് മുകളിലാണ് വാഹനങ്ങൾ നിൽക്കുന്നത്.',
+          'മുകളിലെ Full Map അമർത്തിയാൽ മുഴുവൻ 3D റോഡും ഡിപ്പോയും കാണാം. Cab View അമർത്തിയാൽ ട്രക്കിന്റെ ചില്ലിന് അകത്തുള്ള സ്റ്റിയറിങ്, ഡാഷ്‌ബോർഡ് Map+YouTube സ്ക്രീൻ, പിൻവശത്തെ ബെഡ് എന്നിവ അടുത്ത് കാണാം.',
       },
       {
-        heading: 'Add multiple Trucks & Trailers',
+        heading: 'Sleeping Areas & Lie Down Character Pose',
         detail:
-          'Add Truck (Euro Semi Truck), Add Trailer (Box Cargo Trailer) ബട്ടണുകൾ വഴി എത്ര വണ്ടികൾ വേണമെങ്കിലും ചേർക്കാം. ഓരോ വണ്ടിയും തമ്മിൽ കയറിപ്പോകാത്ത വിധം താനേ അടുത്തടുത്ത് ക്രമീകരിക്കും.',
+          'Sleep Bed ബട്ടൺ വഴി റെസ്റ്റ് ബെഡ് വെക്കാം; Lie Driver on Bed അമർത്തുമ്പോൾ ഡ്രൈവർ ബെഡിൽ തിരശ്ചീനമായി കിടന്നുറങ്ങുന്ന ആനിമേഷൻ പ്ലേ ആകും (Animate ടാബിൽ Sit / Sleep ഉണ്ട്).',
       },
       {
-        heading: 'Mobile Touch & Desktop Controls',
+        heading: 'Cabin Screen, Audio Upload & Controls Auto-Connect',
         detail:
-          'മൊബൈലിൽ (Landscape): ഒരു വിരൽ കൊണ്ട് തിരിക്കുക, രണ്ട് വിരലുകൾ കൊണ്ട് സൂം / പാൻ ചെയ്യുക, അല്ലെങ്കിൽ താഴെയുള്ള Zoom +, Zoom -, Reset ബട്ടണുകൾ ഉപയോഗിക്കുക. കമ്പ്യൂട്ടറിൽ: G = Move, R = Rotate, S = Scale, Space = Play/Pause, H = Hide Controls, Delete = Remove.',
+          'Cabin & Controls ടാബിൽ Map / YouTube / Split Screen തിരഞ്ഞെടുക്കാം, ഫോണിൽ നിന്ന് MP3/WAV ഓഡിയോ അപ്‌ലോഡ് ചെയ്യാം, Enter / Bind & Connect അമർത്തി W/A/S/D അല്ലെങ്കിൽ Touch Drive ബട്ടണുകൾ വഴി വണ്ടി ഓടിക്കാം.',
       },
       {
-        heading: 'Import / Export .glb models',
+        heading: 'Auto-Sync Popup Across All Vehicles',
         detail:
-          'നിങ്ങളുടെ സ്വന്തം .glb/.gltf 3D മോഡൽ ഇംപോർട്ട് ചെയ്യാനും, ഉണ്ടാക്കിയ മോഡലുകൾ Export to APK ടാബിൽ നിന്ന് assets/models/ ഫോൾഡറിലേക്ക് നേരിട്ട് സേവ് ചെയ്യാനും കഴിയും.',
+          'ഒന്നിലധികം വണ്ടികൾ ഉണ്ടെങ്കിൽ ഒരു വണ്ടിയിലെ Screen, Audio, Controls, Paint മാറ്റുമ്പോൾ മറ്റു വണ്ടികളിലും ഇത് ഓട്ടോമാറ്റിക് ആയി ശരിയാക്കണോ എന്ന Yes / No പോപ്പ്അപ്പ് വരും.',
       },
     ],
   },

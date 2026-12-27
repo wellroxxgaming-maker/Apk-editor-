@@ -1,8 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, RotateCcw, Save, Search, Upload } from 'lucide-react';
-import { parseBinaryHeader } from '../lib/formatInspectors';
+import { Download, RotateCcw, Save, Search, Share2, Upload } from 'lucide-react';
+import { parseBinaryHeader, scanEmbeddedMedia } from '../lib/formatInspectors';
 import { parseAndroidStringPool, rebuildAndroidStringPool } from '../lib/axmlCodec';
-import { formatBytes, triggerBlobDownload } from '../lib/zipEngine';
+import {
+  formatBytes,
+  saveBlobWithPickerOrDownload,
+  shareBlobToDeviceStorage,
+  triggerBlobDownload,
+} from '../lib/zipEngine';
 
 interface BinaryInspectorProps {
   fileName: string;
@@ -49,6 +54,24 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
     if (isPartial) return null;
     return parseAndroidStringPool(bytes);
   }, [bytes, isPartial]);
+
+  const embeddedScan = useMemo(() => {
+    if (bytes.byteLength > 16 * 1024 * 1024) return { images: [], assetPaths: [] };
+    return scanEmbeddedMedia(bytes, 24);
+  }, [bytes]);
+
+  const embeddedImageUrls = useMemo(() => {
+    return embeddedScan.images.map((hit) => ({
+      ...hit,
+      url: URL.createObjectURL(new Blob([hit.bytes as unknown as BlobPart], { type: hit.mime })),
+    }));
+  }, [embeddedScan]);
+
+  useEffect(() => {
+    return () => {
+      embeddedImageUrls.forEach((it) => URL.revokeObjectURL(it.url));
+    };
+  }, [embeddedImageUrls]);
 
   useEffect(() => {
     setEditedStrings(new Map());
@@ -281,10 +304,10 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
           <button
             type="button"
             onClick={() => uploadRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
           >
             <Upload className="h-3.5 w-3.5" />
-            Replace File
+            Replace from Storage
           </button>
 
           <button
@@ -293,13 +316,33 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
               if (onDownloadFull) {
                 onDownloadFull();
               } else {
-                triggerBlobDownload(new Blob([bytes as unknown as BlobPart]), fileName);
+                saveBlobWithPickerOrDownload(
+                  new Blob([bytes as unknown as BlobPart]),
+                  fileName,
+                ).catch(() => {});
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             Export
+          </button>
+
+          <button
+            type="button"
+            title="Save or share directly to phone Internal Storage / Files"
+            onClick={async () => {
+              const b = new Blob([bytes as unknown as BlobPart]);
+              const ok = await shareBlobToDeviceStorage(b, fileName);
+              if (!ok) {
+                triggerBlobDownload(b, fileName);
+              }
+              showTempNotice(`Saved / exported ${fileName}`);
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            Save / Share
           </button>
 
           <input
@@ -310,7 +353,8 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
               const f = e.target.files?.[0];
               if (f) {
                 const buf = new Uint8Array(await f.arrayBuffer());
-                onReplace(buf, f.type || 'application/octet-stream', `Replaced with ${f.name}`);
+                onReplace(buf, f.type || 'application/octet-stream', `Replaced ${fileName} with ${f.name}`);
+                showTempNotice(`Replaced ${fileName} with ${f.name}`);
               }
               e.target.value = '';
             }}
@@ -462,6 +506,82 @@ export const BinaryInspector: React.FC<BinaryInspectorProps> = ({
                 <pre className="mt-2 max-h-96 overflow-auto rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-xs leading-relaxed text-neutral-800 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-200">
                   {parsed.jsonPreview}
                 </pre>
+              </div>
+            )}
+
+            {/* Embedded Photo Scan (PNG / JPEG / WebP found inside binary or Unity bundle) */}
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                  Embedded Photos Found ({embeddedImageUrls.length})
+                </h4>
+                {isPartial && onRequestFullBytes && totalSize <= 32 * 1024 * 1024 && (
+                  <button
+                    type="button"
+                    onClick={onRequestFullBytes}
+                    className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    Load Full Bundle to Scan All Photos
+                  </button>
+                )}
+              </div>
+
+              {embeddedImageUrls.length > 0 ? (
+                <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                  {embeddedImageUrls.map((img, idx) => (
+                    <div
+                      key={`${img.offset}-${idx}`}
+                      className="flex flex-col overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900"
+                    >
+                      <div className="checkerboard-bg flex h-28 items-center justify-center p-2">
+                        <img
+                          src={img.url}
+                          alt={`Embedded asset ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-neutral-200 px-2.5 py-1.5 text-[11px] dark:border-neutral-800">
+                        <span className="truncate font-mono text-neutral-500 tabular-nums">
+                          .{img.ext} · {formatBytes(img.bytes.byteLength)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerBlobDownload(
+                              new Blob([img.bytes as unknown as BlobPart], { type: img.mime }),
+                              `${fileName.replace(/\.[^.]+$/, '')}_img_${idx + 1}.${img.ext}`,
+                            )
+                          }
+                          className="font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"
+                        >
+                          Extract
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                  {parsed.format === 'Unity AssetBundle'
+                    ? 'No uncompressed PNG/JPEG/WebP blocks at bundle header (assets inside compressed LZ4/LZMA blocks). Use the Texture Photos tab in Files for decoded APK images or Replace from Storage to swap this bundle.'
+                    : 'No raw embedded PNG/JPEG/WebP images found inside the loaded bytes.'}
+                </p>
+              )}
+            </div>
+
+            {embeddedScan.assetPaths.length > 0 && (
+              <div>
+                <h4 className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                  Asset References Detected ({embeddedScan.assetPaths.length})
+                </h4>
+                <div className="mt-2 max-h-52 overflow-y-auto rounded-lg border border-neutral-200 bg-neutral-50 p-3 font-mono text-[11px] leading-5 text-neutral-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+                  {embeddedScan.assetPaths.map((p) => (
+                    <div key={p} className="truncate">
+                      {p}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

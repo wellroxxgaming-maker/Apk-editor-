@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Box,
   Code2,
   Copy,
@@ -8,6 +9,7 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  FolderTree,
   Image as ImageIcon,
   Layers,
   Music,
@@ -15,6 +17,8 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -34,8 +38,10 @@ import {
   getExtension,
   getFileName,
   readEntryPreviewBytes,
-  triggerBlobDownload,
+  saveBlobWithPickerOrDownload,
+  shareBlobToDeviceStorage,
 } from '../lib/zipEngine';
+import { EmbeddedImageHit, scanEmbeddedMedia } from '../lib/formatInspectors';
 import { TextureEditor } from './TextureEditor';
 import { AudioEditor } from './AudioEditor';
 import { BinaryInspector } from './BinaryInspector';
@@ -50,6 +56,8 @@ interface FilesWorkspaceProps {
   onOpenIn3D: () => void;
 }
 
+type MainViewMode = 'files' | 'photos' | 'structure' | 'editor';
+
 const CATEGORY_FILTERS: Array<{ id: 'all' | FileCategory; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'unity', label: 'Unity' },
@@ -60,13 +68,33 @@ const CATEGORY_FILTERS: Array<{ id: 'all' | FileCategory; label: string }> = [
   { id: 'code', label: 'Code' },
 ];
 
+const WEB_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'svg']);
+
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 const textEncoder = new TextEncoder();
+
+function guessImageMime(ext: string): string {
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'bmp':
+      return 'image/bmp';
+    default:
+      return 'image/png';
+  }
+}
 
 function categoryIcon(cat: FileCategory) {
   switch (cat) {
     case 'texture':
-      return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-neutral-500" />;
+      return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />;
     case 'audio':
       return <Music className="h-3.5 w-3.5 shrink-0 text-neutral-500" />;
     case 'unity':
@@ -94,6 +122,11 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
 }) => {
   const uploadAssetRef = useRef<HTMLInputElement>(null);
   const replaceActiveRef = useRef<HTMLInputElement>(null);
+  const replaceManifestRef = useRef<HTMLInputElement>(null);
+  const replaceTextureCardRef = useRef<HTMLInputElement>(null);
+  const [replaceTextureTargetPath, setReplaceTextureTargetPath] = useState<string | null>(null);
+
+  const [mainMode, setMainMode] = useState<MainViewMode>('files');
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState<'all' | FileCategory>('all');
   const [forceHex, setForceHex] = useState(false);
@@ -113,6 +146,18 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   const [textNotice, setTextNotice] = useState<string | null>(null);
   const [extractingZip, setExtractingZip] = useState(false);
   const [extractNotice, setExtractNotice] = useState<string | null>(null);
+  const [lastExportedBlob, setLastExportedBlob] = useState<{ blob: Blob; fileName: string } | null>(null);
+
+  // Texture Photo Gallery state
+  const [galleryLimit, setGalleryLimit] = useState(36);
+  const [gallerySearch, setGallerySearch] = useState('');
+  const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
+  const thumbUrlsRef = useRef<Record<string, string>>({});
+  const [scanningBundles, setScanningBundles] = useState(false);
+  const [bundlePhotos, setBundlePhotos] = useState<
+    Array<EmbeddedImageHit & { sourcePath: string; name: string; url: string }>
+  >([]);
+  const bundlePhotosRef = useRef<Array<{ url: string }>>([]);
 
   const allEntries = useMemo(() => {
     const list: Array<ZipEntryMeta & { patchKind?: FilePatch['kind'] }> = [];
@@ -167,12 +212,59 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     });
   }, [allEntries, filterCat, search]);
 
+  const textureEntries = useMemo(() => {
+    const q = gallerySearch.trim().toLowerCase();
+    return allEntries.filter((e) => {
+      if (e.patchKind === 'deleted') return false;
+      if (e.category !== 'texture') return false;
+      if (q && !e.path.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [allEntries, gallerySearch]);
+
   const activeEntry = useMemo(
     () => (selectedPath ? allEntries.find((e) => e.path === selectedPath) || null : null),
     [allEntries, selectedPath],
   );
 
   const activePatch = activeEntry ? patches.get(activeEntry.path) : undefined;
+
+  const manifestEntry = useMemo(
+    () => allEntries.find((e) => e.path.toLowerCase() === 'androidmanifest.xml') || null,
+    [allEntries],
+  );
+
+  // Structure & Game Map breakdown
+  const apkStructure = useMemo(() => {
+    const catTotals: Record<FileCategory, { count: number; bytes: number }> = {
+      text: { count: 0, bytes: 0 },
+      texture: { count: 0, bytes: 0 },
+      audio: { count: 0, bytes: 0 },
+      unity: { count: 0, bytes: 0 },
+      model: { count: 0, bytes: 0 },
+      'xml-bin': { count: 0, bytes: 0 },
+      code: { count: 0, bytes: 0 },
+      binary: { count: 0, bytes: 0 },
+    };
+    const folderMap = new Map<string, { count: number; bytes: number }>();
+
+    for (const e of allEntries) {
+      if (e.patchKind === 'deleted') continue;
+      catTotals[e.category].count++;
+      catTotals[e.category].bytes += e.uncompressedSize;
+      const top = e.path.includes('/') ? e.path.split('/')[0] + '/' : '(root)';
+      const cur = folderMap.get(top) || { count: 0, bytes: 0 };
+      cur.count++;
+      cur.bytes += e.uncompressedSize;
+      folderMap.set(top, cur);
+    }
+
+    const topFolders = Array.from(folderMap.entries())
+      .map(([folder, stats]) => ({ folder, ...stats }))
+      .sort((a, b) => b.bytes - a.bytes);
+
+    return { catTotals, topFolders };
+  }, [allEntries]);
 
   useEffect(() => {
     if (!selectedPath && allEntries.length > 0) {
@@ -188,6 +280,63 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   useEffect(() => {
     setForceHex(false);
   }, [activeEntry?.path]);
+
+  // Cleanup generated thumbnail object URLs on unmount / archive change
+  useEffect(() => {
+    return () => {
+      Object.values(thumbUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
+      thumbUrlsRef.current = {};
+      bundlePhotosRef.current.forEach((b) => URL.revokeObjectURL(b.url));
+      bundlePhotosRef.current = [];
+    };
+  }, [archive]);
+
+  // Decode visible image thumbnails when Texture Photos mode is active
+  useEffect(() => {
+    if (mainMode !== 'photos') return;
+    let cancelled = false;
+    const targets = textureEntries
+      .slice(0, galleryLimit)
+      .filter((e) => WEB_IMAGE_EXTS.has(e.extension) && e.uncompressedSize <= 8 * 1024 * 1024);
+
+    const loadBatch = async () => {
+      for (const entry of targets) {
+        if (cancelled) return;
+        const patch = patches.get(entry.path);
+        const cacheKey = `${entry.path}@${patch?.updatedAt || 0}`;
+        if (thumbUrlsRef.current[cacheKey]) continue;
+
+        try {
+          const bytes =
+            patch?.data ||
+            (() => {
+              const orig = archive.entryMap.get(entry.path);
+              return orig ? extractEntryBytes(archive.file, orig, 8 * 1024 * 1024) : null;
+            })();
+          const resolved = bytes instanceof Promise ? await bytes : bytes;
+          if (!resolved || cancelled) continue;
+          const url = URL.createObjectURL(
+            new Blob([resolved as unknown as BlobPart], {
+              type: patch?.mimeType || guessImageMime(entry.extension),
+            }),
+          );
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          thumbUrlsRef.current[cacheKey] = url;
+          setThumbUrls((prev) => ({ ...prev, [cacheKey]: url }));
+        } catch {
+          // ignore unreadable/corrupt image thumbnails
+        }
+      }
+    };
+
+    loadBatch();
+    return () => {
+      cancelled = true;
+    };
+  }, [mainMode, textureEntries, galleryLimit, archive, patches]);
 
   useEffect(() => {
     let cancelled = false;
@@ -228,7 +377,6 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     setLoadError(null);
     setTextNotice(null);
 
-    // Load full bytes for compiled AndroidManifest / resources.arsc / res XML <= 12MB so string pool editing works immediately
     const isEditableAndroidBinary =
       activeEntry.category === 'xml-bin' && orig.uncompressedSize <= 12 * 1024 * 1024;
 
@@ -274,6 +422,12 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     };
   }, [activeEntry?.path, activePatch?.updatedAt, activePatch?.kind, archive]);
 
+  const showExtractNotice = (msg: string, exported?: { blob: Blob; fileName: string }) => {
+    setExtractNotice(msg);
+    if (exported) setLastExportedBlob(exported);
+    setTimeout(() => setExtractNotice(null), 6000);
+  };
+
   const handleLoadFullBytes = async () => {
     if (!activeEntry) return;
     const orig = archive.entryMap.get(activeEntry.path);
@@ -291,9 +445,9 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     }
   };
 
-  const showExtractNotice = (msg: string) => {
-    setExtractNotice(msg);
-    setTimeout(() => setExtractNotice(null), 3200);
+  const handleSelectEntryAndOpen = (path: string) => {
+    onSelectPath(path);
+    setMainMode('editor');
   };
 
   const handleJumpToEntry = (targetLower: string, label: string) => {
@@ -305,7 +459,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     setFilterCat('all');
     setSearch('');
     setForceHex(false);
-    onSelectPath(found.path);
+    handleSelectEntryAndOpen(found.path);
   };
 
   const handleExtractBundleZip = async (prefix: string, suffix: string) => {
@@ -325,47 +479,120 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       }
       const stem = archive.fileName.replace(/\.apk$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
       const outName = `${stem}-${suffix}.zip`;
-      triggerBlobDownload(blob, outName);
-      showExtractNotice(`Extracted ${entryCount.toLocaleString()} files → ${outName}`);
+      const mode = await saveBlobWithPickerOrDownload(blob, outName);
+      showExtractNotice(
+        mode === 'picker'
+          ? `Saved ${entryCount.toLocaleString()} files → ${outName}`
+          : `Downloaded ${outName} (${entryCount.toLocaleString()} files). Use Save / Share if hidden on Android.`,
+        { blob, fileName: outName },
+      );
     } catch (err) {
-      showExtractNotice(err instanceof Error ? err.message : 'ZIP extraction failed');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        showExtractNotice(err instanceof Error ? err.message : 'ZIP extraction failed');
+      }
     } finally {
       setExtractingZip(false);
     }
   };
 
-  const handleReplaceActiveFile = async (file: File) => {
-    if (!activeEntry) return;
+  const handleReplacePathWithFile = async (targetPath: string, file: File) => {
     const buf = new Uint8Array(await file.arrayBuffer());
+    const cat = classifyFilePath(targetPath);
     onApplyPatch({
-      path: activeEntry.path,
-      kind: archive.entryMap.has(activeEntry.path) ? 'replaced' : 'added',
+      path: targetPath,
+      kind: archive.entryMap.has(targetPath) ? 'replaced' : 'added',
       data: buf,
       mimeType: file.type || 'application/octet-stream',
-      note: `Replaced ${activeEntry.fileName} with ${file.name}`,
+      note: `Replaced ${getFileName(targetPath)} with ${file.name}`,
       updatedAt: Date.now(),
-      originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
+      originalSize: archive.entryMap.get(targetPath)?.uncompressedSize,
       newSize: buf.byteLength,
-      category: activeEntry.category,
+      category: cat,
     });
-    showExtractNotice(`Replaced ${activeEntry.fileName} (${formatBytes(buf.byteLength)})`);
+    showExtractNotice(`Replaced ${getFileName(targetPath)} (${formatBytes(buf.byteLength)})`);
   };
 
-  const handleExportActiveEntry = async () => {
-    if (!activeEntry) return;
-    if (activePatch?.data) {
-      triggerBlobDownload(new Blob([activePatch.data as unknown as BlobPart]), activeEntry.fileName);
-      showExtractNotice(`Extracted ${activeEntry.fileName}`);
-      return;
+  const getEntryBlob = async (entryPath: string, mime = 'application/octet-stream'): Promise<Blob | null> => {
+    const patch = patches.get(entryPath);
+    if (patch?.data) {
+      return new Blob([patch.data as unknown as BlobPart], { type: patch.mimeType || mime });
     }
-    const orig = archive.entryMap.get(activeEntry.path);
-    if (!orig) return;
+    const orig = archive.entryMap.get(entryPath);
+    if (!orig) return null;
+    const full = await extractEntryBytes(archive.file, orig);
+    return new Blob([full as unknown as BlobPart], { type: mime });
+  };
+
+  const handleExportPath = async (entryPath: string, shareOnly = false) => {
     try {
-      const full = await extractEntryBytes(archive.file, orig);
-      triggerBlobDownload(new Blob([full as unknown as BlobPart]), activeEntry.fileName);
-      showExtractNotice(`Extracted ${activeEntry.fileName} (${formatBytes(full.byteLength)})`);
+      const ext = getExtension(entryPath);
+      const mime = WEB_IMAGE_EXTS.has(ext) ? guessImageMime(ext) : 'application/octet-stream';
+      const blob = await getEntryBlob(entryPath, mime);
+      if (!blob) return;
+      const fname = getFileName(entryPath);
+      if (shareOnly) {
+        const shared = await shareBlobToDeviceStorage(blob, fname);
+        if (!shared) {
+          await saveBlobWithPickerOrDownload(blob, fname);
+        }
+        showExtractNotice(`Saved / shared ${fname} (${formatBytes(blob.size)})`, { blob, fileName: fname });
+      } else {
+        const mode = await saveBlobWithPickerOrDownload(blob, fname);
+        showExtractNotice(
+          mode === 'picker'
+            ? `Saved ${fname} (${formatBytes(blob.size)})`
+            : `Exported ${fname} (${formatBytes(blob.size)})`,
+          { blob, fileName: fname },
+        );
+      }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to export file.');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setLoadError(err instanceof Error ? err.message : 'Unable to export file.');
+      }
+    }
+  };
+
+  const handleScanUnityBundlesForPhotos = async () => {
+    if (scanningBundles) return;
+    setScanningBundles(true);
+    bundlePhotosRef.current.forEach((b) => URL.revokeObjectURL(b.url));
+    bundlePhotosRef.current = [];
+    const results: Array<EmbeddedImageHit & { sourcePath: string; name: string; url: string }> = [];
+
+    try {
+      const bundleCandidates = allEntries
+        .filter((e) => (e.category === 'unity' || e.category === 'binary') && e.uncompressedSize <= 24 * 1024 * 1024)
+        .slice(0, 10);
+
+      for (const entry of bundleCandidates) {
+        const orig = archive.entryMap.get(entry.path);
+        const bytes =
+          patches.get(entry.path)?.data ||
+          (orig ? await extractEntryBytes(archive.file, orig, 16 * 1024 * 1024) : null);
+        if (!bytes) continue;
+        const report = scanEmbeddedMedia(bytes, 16);
+        for (const img of report.images) {
+          const url = URL.createObjectURL(
+            new Blob([img.bytes as unknown as BlobPart], { type: img.mime }),
+          );
+          const item = {
+            ...img,
+            name: `${getFileName(entry.path).replace(/[^a-zA-Z0-9_-]/g, '_')}_${img.offset}.${img.ext}`,
+            sourcePath: entry.path,
+            url,
+          };
+          results.push(item);
+          bundlePhotosRef.current.push({ url });
+        }
+      }
+      setBundlePhotos(results);
+      showExtractNotice(
+        results.length > 0
+          ? `Found ${results.length} embedded photo(s) inside Unity/binary bundles`
+          : 'No uncompressed PNG/JPEG thumbnails found inside binary bundles (check Textures above)',
+      );
+    } finally {
+      setScanningBundles(false);
     }
   };
 
@@ -422,7 +649,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       });
       lastAdded = cleanPath;
     }
-    if (lastAdded) onSelectPath(lastAdded);
+    if (lastAdded) handleSelectEntryAndOpen(lastAdded);
   };
 
   const handleDuplicateEntry = async () => {
@@ -446,7 +673,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       newSize: data.byteLength,
       category: classifyFilePath(copyPath),
     });
-    onSelectPath(copyPath);
+    handleSelectEntryAndOpen(copyPath);
   };
 
   const handleRenameSubmit = async () => {
@@ -480,7 +707,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       category: activeEntry.category,
     });
     setShowRenameModal(false);
-    onSelectPath(dest);
+    handleSelectEntryAndOpen(dest);
   };
 
   const handleCreateNewFile = () => {
@@ -517,7 +744,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       category: classifyFilePath(clean),
     });
     setShowNewModal(false);
-    onSelectPath(clean);
+    handleSelectEntryAndOpen(clean);
   };
 
   const isPlainTextView = useMemo(() => {
@@ -535,466 +762,964 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
 
   const lineCount = textDraft ? textDraft.split('\n').length : 1;
 
+  // On desktop (>=1024px 'lg'), sidebar stays visible when in 'files' or 'editor' mode.
+  // On mobile landscape / tablet (<1024px), only the active pane fills 100% height so lists scroll smoothly without squishing!
+  const showSidebarDesktop = mainMode === 'files' || mainMode === 'editor';
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-      {/* File Explorer Sidebar */}
-      <aside className="flex h-64 w-full shrink-0 flex-col border-b border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/40 md:h-auto md:w-80 md:border-b-0 md:border-r">
-        <div className="space-y-2.5 border-b border-neutral-200 p-3 dark:border-neutral-800">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 tabular-nums">
-              {allEntries.length.toLocaleString()} entries
-            </span>
-            <div className="flex items-center gap-1">
+    <div className="flex min-h-0 flex-1 flex-col bg-white dark:bg-neutral-950">
+      {/* Compact Top Explorer Switcher + Manifest/Extract Quick Bar (Single Horizontal Scroll Row) */}
+      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-neutral-200 bg-neutral-50/80 px-3 py-1.5 text-xs dark:border-neutral-800 dark:bg-neutral-900/60">
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setMainMode('files')}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
+              mainMode === 'files'
+                ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
+                : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800'
+            }`}
+          >
+            <Folder className="h-3.5 w-3.5" />
+            Files ({allEntries.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainMode('photos')}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
+              mainMode === 'photos'
+                ? 'bg-blue-600 text-white'
+                : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800'
+            }`}
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            Texture Photos ({textureEntries.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainMode('structure')}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium whitespace-nowrap ${
+              mainMode === 'structure'
+                ? 'bg-blue-600 text-white'
+                : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800'
+            }`}
+          >
+            <FolderTree className="h-3.5 w-3.5" />
+            APK Map
+          </button>
+          {activeEntry && (
+            <button
+              type="button"
+              onClick={() => setMainMode('editor')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium whitespace-nowrap lg:hidden ${
+                mainMode === 'editor'
+                  ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
+                  : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800'
+              }`}
+            >
+              Editor
+            </button>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => handleJumpToEntry('androidmanifest.xml', 'AndroidManifest.xml')}
+            className="rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+          >
+            Manifest
+          </button>
+          {manifestEntry && (
+            <>
               <button
                 type="button"
-                title="Create new config or shader"
-                onClick={() => setShowNewModal(true)}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                title="Replace AndroidManifest.xml directly from phone Internal Storage"
+                onClick={() => replaceManifestRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
               >
-                <FilePlus2 className="h-3.5 w-3.5" />
-                New
-              </button>
-              <button
-                type="button"
-                title="Add files into APK"
-                onClick={() => uploadAssetRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Add
+                <Upload className="h-3 w-3" />
+                Replace Manifest
               </button>
               <input
-                ref={uploadAssetRef}
+                ref={replaceManifestRef}
                 type="file"
-                multiple
+                accept=".xml,application/xml,text/xml,*/*"
                 className="hidden"
                 onChange={(e) => {
-                  handleUploadNewAssets(e.target.files);
+                  const f = e.target.files?.[0];
+                  if (f && manifestEntry) {
+                    handleReplacePathWithFile(manifestEntry.path, f);
+                    handleSelectEntryAndOpen(manifestEntry.path);
+                  }
                   e.target.value = '';
                 }}
               />
-            </div>
-          </div>
-
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-neutral-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search paths, bundles, textures…"
-              className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleJumpToEntry('androidmanifest.xml', 'AndroidManifest.xml')}
-              className="rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
-            >
-              Manifest
-            </button>
-            <button
-              type="button"
-              onClick={() => handleJumpToEntry('resources.arsc', 'resources.arsc')}
-              className="rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
-            >
-              Resources
-            </button>
-            <button
-              type="button"
-              disabled={extractingZip}
-              onClick={() => handleExtractBundleZip('', 'extracted')}
-              className="inline-flex items-center justify-center gap-1 rounded-md bg-blue-600 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-            >
-              <Download className="h-3 w-3" />
-              Extract All
-            </button>
-            <button
-              type="button"
-              disabled={extractingZip}
-              onClick={() => handleExtractBundleZip('assets/', 'assets')}
-              className="inline-flex items-center justify-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1.5 text-[11px] font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
-            >
-              <Download className="h-3 w-3" />
-              assets/
-            </button>
-          </div>
-
-          <div className="flex flex-nowrap gap-1 overflow-x-auto pb-0.5">
-            {CATEGORY_FILTERS.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setFilterCat(cat.id)}
-                className={`shrink-0 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  filterCat === cat.id
-                    ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
-                    : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-400 dark:hover:bg-neutral-800'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => handleJumpToEntry('resources.arsc', 'resources.arsc')}
+            className="rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+          >
+            Resources
+          </button>
+          <button
+            type="button"
+            disabled={extractingZip}
+            onClick={() => handleExtractBundleZip('', 'extracted')}
+            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Download className="h-3 w-3" />
+            Extract All
+          </button>
+          <button
+            type="button"
+            disabled={extractingZip}
+            onClick={() => handleExtractBundleZip('assets/', 'assets')}
+            className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+          >
+            <Download className="h-3 w-3" />
+            assets/
+          </button>
+          <button
+            type="button"
+            title="Create new config or shader"
+            onClick={() => setShowNewModal(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+          >
+            <FilePlus2 className="h-3 w-3" />
+            New
+          </button>
+          <button
+            type="button"
+            title="Add files from Internal Storage into APK"
+            onClick={() => uploadAssetRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 whitespace-nowrap"
+          >
+            <Upload className="h-3 w-3" />
+            Add
+          </button>
+          <input
+            ref={uploadAssetRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              handleUploadNewAssets(e.target.files);
+              e.target.value = '';
+            }}
+          />
         </div>
+      </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto py-1">
-          {filteredEntries.length === 0 ? (
-            <div className="p-6 text-center text-xs text-neutral-500">
-              No files match your filter.
+      {/* Extract / Replace / Save-Share Notification Bar */}
+      {extractNotice && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300">
+          <span className="min-w-0 truncate">{extractNotice}</span>
+          {lastExportedBlob && (
+            <button
+              type="button"
+              onClick={() => shareBlobToDeviceStorage(lastExportedBlob.blob, lastExportedBlob.fileName)}
+              className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+            >
+              <Share2 className="h-3 w-3" />
+              Save / Share to Internal Storage
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Hidden input for replacing any Texture Photo card directly */}
+      <input
+        ref={replaceTextureCardRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f && replaceTextureTargetPath) {
+            handleReplacePathWithFile(replaceTextureTargetPath, f);
+          }
+          setReplaceTextureTargetPath(null);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Main Content Area: Full-Height Scrollable Views */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* File Explorer Sidebar: full screen on <lg when in 'files' mode, docked left on lg+ */}
+        {showSidebarDesktop && (
+          <aside
+            className={`${
+              mainMode === 'files' ? 'flex w-full' : 'hidden'
+            } min-h-0 flex-col border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/40 lg:flex lg:w-80 lg:shrink-0 lg:border-r`}
+          >
+            <div className="space-y-2 border-b border-neutral-200 p-2.5 dark:border-neutral-800">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-neutral-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search paths, bundles, textures…"
+                  className="w-full rounded-md border border-neutral-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                />
+              </div>
+
+              <div className="flex flex-nowrap gap-1 overflow-x-auto pb-0.5">
+                {CATEGORY_FILTERS.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setFilterCat(cat.id)}
+                    className={`shrink-0 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      filterCat === cat.id
+                        ? 'bg-neutral-950 text-white dark:bg-white dark:text-neutral-950'
+                        : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-400 dark:hover:bg-neutral-800'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          ) : (
-            filteredEntries.slice(0, 600).map((entry) => {
-              const isSelected = entry.path === selectedPath;
-              const isDeleted = entry.patchKind === 'deleted';
-              return (
-                <button
-                  key={entry.path}
-                  type="button"
-                  onClick={() => onSelectPath(entry.path)}
-                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
-                    isSelected
-                      ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/20 dark:text-blue-200'
-                      : 'text-neutral-700 hover:bg-neutral-200/60 dark:text-neutral-300 dark:hover:bg-neutral-800/70'
-                  } ${isDeleted ? 'line-through opacity-50' : ''}`}
-                >
-                  {categoryIcon(entry.category)}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{entry.fileName}</div>
-                    {entry.directory && (
-                      <div className="truncate text-[10px] text-neutral-400 dark:text-neutral-500">
-                        {entry.directory}
+
+            <div className="min-h-0 flex-1 overflow-y-auto py-1">
+              {filteredEntries.length === 0 ? (
+                <div className="p-6 text-center text-xs text-neutral-500">
+                  No files match your filter.
+                </div>
+              ) : (
+                filteredEntries.slice(0, 800).map((entry) => {
+                  const isSelected = entry.path === selectedPath;
+                  const isDeleted = entry.patchKind === 'deleted';
+                  return (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      onClick={() => handleSelectEntryAndOpen(entry.path)}
+                      className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                        isSelected
+                          ? 'bg-blue-600/10 text-blue-700 dark:bg-blue-500/20 dark:text-blue-200'
+                          : 'text-neutral-700 hover:bg-neutral-200/60 dark:text-neutral-300 dark:hover:bg-neutral-800/70'
+                      } ${isDeleted ? 'line-through opacity-50' : ''}`}
+                    >
+                      {categoryIcon(entry.category)}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{entry.fileName}</div>
+                        {entry.directory && (
+                          <div className="truncate text-[10px] text-neutral-400 dark:text-neutral-500">
+                            {entry.directory}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <div className="shrink-0 text-right">
-                    {entry.patchKind ? (
-                      <span
-                        className={`text-[10px] font-medium ${
-                          entry.patchKind === 'added'
-                            ? 'text-green-700 dark:text-green-400'
-                            : entry.patchKind === 'deleted'
-                              ? 'text-red-600 dark:text-red-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {entry.patchKind === 'added'
-                          ? 'New'
-                          : entry.patchKind === 'deleted'
-                            ? 'Del'
-                            : 'Mod'}
-                      </span>
-                    ) : (
-                      <span className="font-mono text-[10px] text-neutral-400 tabular-nums">
-                        {formatBytes(entry.uncompressedSize)}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })
-          )}
-          {filteredEntries.length > 600 && (
-            <p className="px-3 py-2 text-[11px] text-neutral-500">
-              Showing first 600 of {filteredEntries.length.toLocaleString()} matches. Narrow your search to inspect more.
-            </p>
-          )}
-        </div>
-
-        <div className="border-t border-neutral-200 px-3 py-2 text-[11px] text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-medium text-neutral-800 dark:text-neutral-200">
-              {archive.engineInfo.engine}
-            </span>
-            <span className="font-mono tabular-nums">{formatBytes(archive.fileSize)}</span>
-          </div>
-          {archive.engineInfo.abis.length > 0 && (
-            <div className="mt-0.5 truncate text-[10px]">
-              ABIs: {archive.engineInfo.abis.join(', ')}
-            </div>
-          )}
-        </div>
-      </aside>
-
-      {/* Main Editor Pane */}
-      <main className="flex min-h-0 flex-1 flex-col bg-white dark:bg-neutral-950">
-        {!activeEntry ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-sm text-neutral-500">
-            <Folder className="h-8 w-8 text-neutral-300 dark:text-neutral-700" />
-            <p className="mt-3">Select any file from the APK tree to inspect or edit.</p>
-          </div>
-        ) : (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50/50 px-4 py-2 text-xs dark:border-neutral-800 dark:bg-neutral-900/30">
-              <div className="min-w-0 truncate font-mono text-neutral-600 dark:text-neutral-400">
-                {activeEntry.path}
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {(activeEntry.category === 'model' ||
-                  activeEntry.path.includes('vehicles') ||
-                  activeEntry.path.includes('characters') ||
-                  activeEntry.path.includes('interiors')) && (
-                  <button
-                    type="button"
-                    onClick={onOpenIn3D}
-                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40 whitespace-nowrap"
-                  >
-                    <Box className="h-3.5 w-3.5" />
-                    3D
-                  </button>
-                )}
-
-                {activePatch?.kind !== 'deleted' && (
-                  <>
-                    <button
-                      type="button"
-                      title="Toggle raw Hex editor"
-                      onClick={() => setForceHex((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                        forceHex
-                          ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-950'
-                          : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                      }`}
-                    >
-                      Hex
+                      <div className="shrink-0 text-right">
+                        {entry.patchKind ? (
+                          <span
+                            className={`text-[10px] font-medium ${
+                              entry.patchKind === 'added'
+                                ? 'text-green-700 dark:text-green-400'
+                                : entry.patchKind === 'deleted'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {entry.patchKind === 'added'
+                              ? 'New'
+                              : entry.patchKind === 'deleted'
+                                ? 'Del'
+                                : 'Mod'}
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] text-neutral-400 tabular-nums">
+                            {formatBytes(entry.uncompressedSize)}
+                          </span>
+                        )}
+                      </div>
                     </button>
-                    <button
-                      type="button"
-                      title="Rename or move inside APK"
-                      onClick={() => {
-                        setRenamePath(activeEntry.path);
-                        setShowRenameModal(true);
-                      }}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
-                    >
-                      <PencilLine className="h-3.5 w-3.5" />
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      title="Duplicate entry"
-                      onClick={handleDuplicateEntry}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      Duplicate
-                    </button>
-                    <button
-                      type="button"
-                      title="Replace this file in place inside the APK"
-                      onClick={() => replaceActiveRef.current?.click()}
-                      className="inline-flex items-center gap-1 rounded bg-blue-600/10 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:text-blue-200 whitespace-nowrap"
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      Replace
-                    </button>
-                    <input
-                      ref={replaceActiveRef}
-                      type="file"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleReplaceActiveFile(f);
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      type="button"
-                      title="Extract file from APK"
-                      onClick={handleExportActiveEntry}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Extract
-                    </button>
-                  </>
-                )}
-
-                {activePatch && (
-                  <button
-                    type="button"
-                    onClick={() => onRevertPatch(activeEntry.path)}
-                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Revert
-                  </button>
-                )}
-
-                {activePatch?.kind !== 'deleted' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onApplyPatch({
-                        path: activeEntry.path,
-                        kind: 'deleted',
-                        note: `Marked ${activeEntry.fileName} for removal`,
-                        updatedAt: Date.now(),
-                        originalSize: activeEntry.uncompressedSize,
-                        newSize: 0,
-                        category: activeEntry.category,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete
-                  </button>
-                )}
-              </div>
+                  );
+                })
+              )}
+              {filteredEntries.length > 800 && (
+                <p className="px-3 py-2 text-[11px] text-neutral-500">
+                  Showing first 800 of {filteredEntries.length.toLocaleString()} matches. Narrow your search to inspect more.
+                </p>
+              )}
             </div>
 
-            {extractNotice && (
-              <div className="border-b border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-medium text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300">
-                {extractNotice}
+            <div className="border-t border-neutral-200 px-3 py-1.5 text-[11px] text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium text-neutral-800 dark:text-neutral-200">
+                  {archive.engineInfo.engine}
+                </span>
+                <span className="font-mono tabular-nums">{formatBytes(archive.fileSize)}</span>
               </div>
-            )}
+              {archive.engineInfo.abis.length > 0 && (
+                <div className="truncate text-[10px]">
+                  ABIs: {archive.engineInfo.abis.join(', ')}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
 
-            <div className="min-h-0 flex-1 overflow-hidden">
-              {activePatch?.kind === 'deleted' ? (
-                <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-                  <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                    This entry is marked for deletion from the rebuilt APK.
+        {/* Right / Full-Screen Main Pane */}
+        {mainMode === 'photos' ? (
+          <main className="min-h-0 flex-1 overflow-y-auto bg-white p-4 dark:bg-neutral-950">
+            <div className="mx-auto max-w-6xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 pb-3 dark:border-neutral-800">
+                <div>
+                  <h2 className="text-sm font-semibold text-neutral-950 dark:text-white">
+                    Game Texture Photos ({textureEntries.length})
+                  </h2>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Tap any photo to edit colors/decals, replace directly from Internal Storage, or save to your phone.
                   </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-neutral-400" />
+                    <input
+                      type="text"
+                      value={gallerySearch}
+                      onChange={(e) => setGallerySearch(e.target.value)}
+                      placeholder="Filter textures…"
+                      className="rounded-md border border-neutral-200 bg-white py-1 pl-8 pr-2.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+                    />
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onRevertPatch(activeEntry.path)}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-3.5 py-2 text-xs font-medium text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-900"
+                    disabled={scanningBundles}
+                    onClick={handleScanUnityBundlesForPhotos}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 whitespace-nowrap"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Restore Entry
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {scanningBundles ? 'Scanning Bundles…' : 'Scan Unity Bundles for Photos'}
                   </button>
                 </div>
-              ) : loadingFile ? (
-                <div className="space-y-3 p-6">
-                  <div className="h-4 w-48 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
-                  <div className="h-3 w-full animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
-                  <div className="h-3 w-5/6 animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
-                  <div className="h-3 w-2/3 animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
+              </div>
+
+              {textureEntries.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-neutral-300 p-8 text-center text-xs text-neutral-500 dark:border-neutral-800">
+                  No loose PNG/JPG texture files matched. Try &ldquo;Scan Unity Bundles for Photos&rdquo; above if textures are packed inside Unity AssetBundles.
                 </div>
-              ) : loadError ? (
-                <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-                  <p className="max-w-md text-sm text-red-600 dark:text-red-400">{loadError}</p>
-                </div>
-              ) : loadedBytes && !forceHex && activeEntry.category === 'texture' ? (
-                <TextureEditor
-                  fileName={activeEntry.fileName}
-                  filePath={activeEntry.path}
-                  bytes={loadedBytes}
-                  onSave={(newBytes, mimeType, note) =>
-                    onApplyPatch({
-                      path: activeEntry.path,
-                      kind: archive.entryMap.has(activeEntry.path) ? 'modified' : 'added',
-                      data: newBytes,
-                      mimeType,
-                      note,
-                      updatedAt: Date.now(),
-                      originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
-                      newSize: newBytes.byteLength,
-                      category: 'texture',
-                    })
-                  }
-                />
-              ) : loadedBytes && !forceHex && activeEntry.category === 'audio' ? (
-                <AudioEditor
-                  fileName={activeEntry.fileName}
-                  bytes={loadedBytes}
-                  onReplace={(newBytes, mimeType, note) =>
-                    onApplyPatch({
-                      path: activeEntry.path,
-                      kind: archive.entryMap.has(activeEntry.path) ? 'replaced' : 'added',
-                      data: newBytes,
-                      mimeType,
-                      note,
-                      updatedAt: Date.now(),
-                      originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
-                      newSize: newBytes.byteLength,
-                      category: 'audio',
-                    })
-                  }
-                />
-              ) : loadedBytes && isPlainTextView ? (
-                <div className="flex h-full flex-col">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-4 py-2 dark:border-neutral-800">
-                    <div className="flex items-center gap-2 text-xs text-neutral-500 tabular-nums">
-                      <span>{lineCount} lines</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatBytes(textEncoder.encode(textDraft).byteLength)}</span>
-                      {textNotice && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-medium text-blue-600 dark:text-blue-400">{textNotice}</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {activeEntry.extension === 'json' && (
+              ) : (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+                  {textureEntries.slice(0, galleryLimit).map((entry) => {
+                    const patch = patches.get(entry.path);
+                    const cacheKey = `${entry.path}@${patch?.updatedAt || 0}`;
+                    const url = thumbUrls[cacheKey];
+                    const isWebImg = WEB_IMAGE_EXTS.has(entry.extension);
+
+                    return (
+                      <div
+                        key={entry.path}
+                        className="flex flex-col overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900/50"
+                      >
                         <button
                           type="button"
-                          onClick={handleFormatJson}
-                          className="rounded-md border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                          onClick={() => handleSelectEntryAndOpen(entry.path)}
+                          className="flex h-28 w-full items-center justify-center overflow-hidden bg-neutral-200/70 p-2 dark:bg-neutral-900"
                         >
-                          Format JSON
+                          {url ? (
+                            <img
+                              src={url}
+                              alt={entry.fileName}
+                              className="max-h-full max-w-full object-contain"
+                            />
+                          ) : (
+                            <span className="text-[11px] font-mono text-neutral-500">
+                              {isWebImg ? 'Loading…' : `.${entry.extension.toUpperCase()} GPU Tex`}
+                            </span>
+                          )}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!textDirty}
-                        onClick={handleSaveText}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                        <div className="flex flex-1 flex-col justify-between p-2 text-[11px]">
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-neutral-900 dark:text-neutral-100">
+                              {entry.fileName}
+                            </p>
+                            <p className="truncate text-[10px] text-neutral-500">
+                              {entry.directory || '(root)'} · {formatBytes(entry.uncompressedSize)}
+                            </p>
+                          </div>
+                          <div className="mt-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectEntryAndOpen(entry.path)}
+                              className="flex-1 rounded bg-neutral-950 px-1.5 py-1 text-[10px] font-medium text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-950"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              title="Replace image from phone storage"
+                              onClick={() => {
+                                setReplaceTextureTargetPath(entry.path);
+                                replaceTextureCardRef.current?.click();
+                              }}
+                              className="rounded border border-neutral-300 bg-white px-1.5 py-1 text-[10px] font-medium text-neutral-700 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                            >
+                              Replace
+                            </button>
+                            <button
+                              type="button"
+                              title="Save or share photo to Internal Storage"
+                              onClick={() => handleExportPath(entry.path, true)}
+                              className="rounded border border-blue-200 bg-blue-50 px-1.5 py-1 text-[10px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {textureEntries.length > galleryLimit && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setGalleryLimit((n) => n + 36)}
+                    className="rounded-md border border-neutral-300 bg-white px-4 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+                  >
+                    Load More Photos ({textureEntries.length - galleryLimit} remaining)
+                  </button>
+                </div>
+              )}
+
+              {bundlePhotos.length > 0 && (
+                <div className="space-y-3 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+                  <h3 className="text-xs font-semibold text-neutral-950 dark:text-white">
+                    Extracted Embedded Photos from Binary / Unity Bundles ({bundlePhotos.length})
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
+                    {bundlePhotos.map((hit, idx) => (
+                      <div
+                        key={`${hit.sourcePath}-${hit.offset}-${idx}`}
+                        className="flex flex-col overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900/50"
                       >
-                        <Save className="h-3.5 w-3.5" />
-                        Apply to APK
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex min-h-0 flex-1 overflow-auto font-mono text-[13px] leading-6">
-                    <div className="select-none border-r border-neutral-200 bg-neutral-50 px-3 py-3 text-right text-neutral-400 dark:border-neutral-800 dark:bg-neutral-900/50 tabular-nums">
-                      {Array.from({ length: lineCount }).map((_, idx) => (
-                        <div key={idx}>{idx + 1}</div>
-                      ))}
-                    </div>
-                    <textarea
-                      value={textDraft}
-                      onChange={(e) => {
-                        setTextDraft(e.target.value);
-                        setTextDirty(true);
-                      }}
-                      spellCheck={false}
-                      className="min-h-full flex-1 resize-none bg-transparent p-3 text-neutral-900 focus:outline-none dark:text-neutral-100"
-                    />
+                        <div className="flex h-28 items-center justify-center bg-neutral-200/70 p-2 dark:bg-neutral-900">
+                          <img src={hit.url} alt={hit.name} className="max-h-full max-w-full object-contain" />
+                        </div>
+                        <div className="p-2 text-[11px]">
+                          <p className="truncate font-semibold text-neutral-900 dark:text-neutral-100">
+                            {hit.name}
+                          </p>
+                          <p className="truncate text-[10px] text-neutral-500">
+                            {getFileName(hit.sourcePath)} · {formatBytes(hit.bytes.byteLength)}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const blob = new Blob([hit.bytes as unknown as BlobPart], { type: hit.mime });
+                              const shared = await shareBlobToDeviceStorage(blob, hit.name);
+                              if (!shared) await saveBlobWithPickerOrDownload(blob, hit.name);
+                              showExtractNotice(`Saved ${hit.name}`, { blob, fileName: hit.name });
+                            }}
+                            className="mt-1.5 w-full rounded bg-blue-600 px-2 py-1 text-[10px] font-medium text-white hover:bg-blue-700"
+                          >
+                            Save Photo
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ) : loadedBytes ? (
-                <BinaryInspector
-                  fileName={activeEntry.fileName}
-                  filePath={activeEntry.path}
-                  bytes={loadedBytes}
-                  totalSize={activeEntry.uncompressedSize}
-                  isPartial={isPartial}
-                  onReplace={(newBytes, mimeType, note) =>
-                    onApplyPatch({
-                      path: activeEntry.path,
-                      kind: archive.entryMap.has(activeEntry.path) ? 'replaced' : 'added',
-                      data: newBytes,
-                      mimeType,
-                      note,
-                      updatedAt: Date.now(),
-                      originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
-                      newSize: newBytes.byteLength,
-                      category: activeEntry.category,
-                    })
-                  }
-                  onDownloadFull={handleExportActiveEntry}
-                  onRequestFullBytes={handleLoadFullBytes}
-                />
-              ) : null}
+              )}
             </div>
-          </>
+          </main>
+        ) : mainMode === 'structure' ? (
+          <main className="min-h-0 flex-1 overflow-y-auto bg-white p-4 dark:bg-neutral-950">
+            <div className="mx-auto max-w-5xl space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-neutral-200 pb-3 dark:border-neutral-800">
+                <div>
+                  <h2 className="text-base font-semibold text-neutral-950 dark:text-white">
+                    APK &amp; Game Structure Map
+                  </h2>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    {archive.fileName} · {archive.engineInfo.engine} · {allEntries.length.toLocaleString()} entries · {formatBytes(archive.fileSize)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleExtractBundleZip('', 'full_game_structure')}
+                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export All Structure (.zip)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExtractBundleZip('assets/', 'assets_folder')}
+                    className="inline-flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export assets/
+                  </button>
+                </div>
+              </div>
+
+              {/* Subsystems breakdown grid */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {(
+                  [
+                    {
+                      cat: 'xml-bin',
+                      title: 'Manifest & Android XML',
+                      desc: 'App package, permissions, activities, resources.arsc',
+                      action: () => handleJumpToEntry('androidmanifest.xml', 'AndroidManifest.xml'),
+                      actionLabel: 'Open Manifest',
+                    },
+                    {
+                      cat: 'unity',
+                      title: 'Unity Engine & Data',
+                      desc: 'UnityFS asset bundles, level scenes, sharedassets',
+                      action: () => {
+                        setFilterCat('unity');
+                        setMainMode('files');
+                      },
+                      actionLabel: 'Inspect Unity Files',
+                    },
+                    {
+                      cat: 'texture',
+                      title: 'Textures & UI Photos',
+                      desc: 'PNG, JPG, WebP graphics, icons, vehicle skins',
+                      action: () => setMainMode('photos'),
+                      actionLabel: 'Open Photo Gallery',
+                    },
+                    {
+                      cat: 'text',
+                      title: 'Configs, JSON & Shaders',
+                      desc: 'Vehicles config, controls, HTML dashboards, GLSL',
+                      action: () => {
+                        setFilterCat('text');
+                        setMainMode('files');
+                      },
+                      actionLabel: 'Edit Configs',
+                    },
+                    {
+                      cat: 'audio',
+                      title: 'Engine & Horn Audio',
+                      desc: 'MP3, WAV, OGG sound effects & cabin music',
+                      action: () => {
+                        setFilterCat('audio');
+                        setMainMode('files');
+                      },
+                      actionLabel: 'Open Audio',
+                    },
+                    {
+                      cat: 'model',
+                      title: '3D Models & Meshes',
+                      desc: 'GLB, GLTF, OBJ trucks, trailers, world props',
+                      action: () => onOpenIn3D(),
+                      actionLabel: 'Open 3D Studio',
+                    },
+                    {
+                      cat: 'code',
+                      title: 'Compiled Code & Libs',
+                      desc: `DEX bytecode & ${archive.engineInfo.abis.join(', ') || 'native'} .so libraries`,
+                      action: () => {
+                        setFilterCat('code');
+                        setMainMode('files');
+                      },
+                      actionLabel: 'Inspect Binaries',
+                    },
+                    {
+                      cat: 'binary',
+                      title: 'Other Binary Assets',
+                      desc: 'Data tables, fonts, packed game blobs',
+                      action: () => {
+                        setFilterCat('binary');
+                        setMainMode('files');
+                      },
+                      actionLabel: 'View Files',
+                    },
+                  ] as const
+                ).map((box) => {
+                  const stat = apkStructure.catTotals[box.cat];
+                  return (
+                    <div
+                      key={box.cat}
+                      className="flex flex-col justify-between rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/40"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-neutral-950 dark:text-white">
+                          <span>{box.title}</span>
+                          <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 tabular-nums">
+                            {stat.count}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                          {box.desc}
+                        </p>
+                      </div>
+                      <div className="mt-3 flex items-center justify-between border-t border-neutral-200/70 pt-2 text-[11px] dark:border-neutral-800">
+                        <span className="font-mono text-neutral-500 tabular-nums">
+                          {formatBytes(stat.bytes)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={box.action}
+                          className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+                        >
+                          {box.actionLabel}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Top Directories Tree Table */}
+              <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+                <div className="border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-xs font-semibold text-neutral-900 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100">
+                  Root Folder Directory Tree
+                </div>
+                <div className="divide-y divide-neutral-200 dark:divide-neutral-800">
+                  {apkStructure.topFolders.map((f) => (
+                    <div
+                      key={f.folder}
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-neutral-50 dark:hover:bg-neutral-900/40"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="font-mono font-medium text-neutral-900 dark:text-neutral-100">
+                          {f.folder}
+                        </span>
+                        <span className="ml-2 text-[11px] text-neutral-500 tabular-nums">
+                          {f.count.toLocaleString()} files · {formatBytes(f.bytes)}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFilterCat('all');
+                            setSearch(f.folder === '(root)' ? '' : f.folder);
+                            setMainMode('files');
+                          }}
+                          className="rounded border border-neutral-200 bg-white px-2 py-1 text-[11px] font-medium text-neutral-700 hover:border-blue-500 hover:text-blue-600 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                        >
+                          Browse
+                        </button>
+                        {f.folder !== '(root)' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleExtractBundleZip(f.folder, f.folder.replace(/\W+/g, ''))
+                            }
+                            className="rounded bg-blue-600/10 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:text-blue-300"
+                          >
+                            Export .zip
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </main>
+        ) : (
+          /* Editor Pane: fills screen on <lg when in 'editor' mode, right pane on lg+ */
+          <main
+            className={`${
+              mainMode === 'editor' ? 'flex' : 'hidden lg:flex'
+            } min-h-0 flex-1 flex-col bg-white dark:bg-neutral-950`}
+          >
+            {!activeEntry ? (
+              <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-sm text-neutral-500">
+                <Folder className="h-8 w-8 text-neutral-300 dark:text-neutral-700" />
+                <p className="mt-3">Select any file from Files or Texture Photos to inspect or edit.</p>
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50/50 px-3 py-1.5 text-xs dark:border-neutral-800 dark:bg-neutral-900/30">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMainMode('files')}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-800 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 lg:hidden"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                      Files
+                    </button>
+                    <span className="min-w-0 truncate font-mono text-neutral-600 dark:text-neutral-400">
+                      {activeEntry.path}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(activeEntry.category === 'model' ||
+                      activeEntry.path.includes('vehicles') ||
+                      activeEntry.path.includes('characters') ||
+                      activeEntry.path.includes('interiors')) && (
+                      <button
+                        type="button"
+                        onClick={onOpenIn3D}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40 whitespace-nowrap"
+                      >
+                        <Box className="h-3.5 w-3.5" />
+                        3D
+                      </button>
+                    )}
+
+                    {activePatch?.kind !== 'deleted' && (
+                      <>
+                        <button
+                          type="button"
+                          title="Toggle raw Hex editor"
+                          onClick={() => setForceHex((v) => !v)}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                            forceHex
+                              ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-950'
+                              : 'text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                          }`}
+                        >
+                          Hex
+                        </button>
+                        <button
+                          type="button"
+                          title="Rename or move inside APK"
+                          onClick={() => {
+                            setRenamePath(activeEntry.path);
+                            setShowRenameModal(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+                        >
+                          <PencilLine className="h-3.5 w-3.5" />
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          title="Duplicate entry"
+                          onClick={handleDuplicateEntry}
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          Duplicate
+                        </button>
+                        <button
+                          type="button"
+                          title="Replace this file in place inside the APK from Internal Storage"
+                          onClick={() => replaceActiveRef.current?.click()}
+                          className="inline-flex items-center gap-1 rounded bg-blue-600/10 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:text-blue-200 whitespace-nowrap"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          Replace
+                        </button>
+                        <input
+                          ref={replaceActiveRef}
+                          type="file"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f && activeEntry) handleReplacePathWithFile(activeEntry.path, f);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          title="Extract file from APK"
+                          onClick={() => handleExportPath(activeEntry.path, false)}
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Extract
+                        </button>
+                        <button
+                          type="button"
+                          title="Save / Share directly to Android Internal Storage"
+                          onClick={() => handleExportPath(activeEntry.path, true)}
+                          className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-xs font-medium text-white hover:bg-blue-700 whitespace-nowrap"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          Save / Share
+                        </button>
+                      </>
+                    )}
+
+                    {activePatch && (
+                      <button
+                        type="button"
+                        onClick={() => onRevertPatch(activeEntry.path)}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Revert
+                      </button>
+                    )}
+
+                    {activePatch?.kind !== 'deleted' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onApplyPatch({
+                            path: activeEntry.path,
+                            kind: 'deleted',
+                            note: `Marked ${activeEntry.fileName} for removal`,
+                            updatedAt: Date.now(),
+                            originalSize: activeEntry.uncompressedSize,
+                            newSize: 0,
+                            category: activeEntry.category,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  {activePatch?.kind === 'deleted' ? (
+                    <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+                      <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
+                        This entry is marked for deletion from the rebuilt APK.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onRevertPatch(activeEntry.path)}
+                        className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-3.5 py-2 text-xs font-medium text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-900"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Restore Entry
+                      </button>
+                    </div>
+                  ) : loadingFile ? (
+                    <div className="space-y-3 p-6">
+                      <div className="h-4 w-48 animate-pulse rounded bg-neutral-200 dark:bg-neutral-800" />
+                      <div className="h-3 w-full animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
+                      <div className="h-3 w-5/6 animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
+                      <div className="h-3 w-2/3 animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
+                    </div>
+                  ) : loadError ? (
+                    <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+                      <p className="max-w-md text-sm text-red-600 dark:text-red-400">{loadError}</p>
+                    </div>
+                  ) : loadedBytes && !forceHex && activeEntry.category === 'texture' ? (
+                    <TextureEditor
+                      fileName={activeEntry.fileName}
+                      filePath={activeEntry.path}
+                      bytes={loadedBytes}
+                      onSave={(newBytes, mimeType, note) =>
+                        onApplyPatch({
+                          path: activeEntry.path,
+                          kind: archive.entryMap.has(activeEntry.path) ? 'modified' : 'added',
+                          data: newBytes,
+                          mimeType,
+                          note,
+                          updatedAt: Date.now(),
+                          originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
+                          newSize: newBytes.byteLength,
+                          category: 'texture',
+                        })
+                      }
+                    />
+                  ) : loadedBytes && !forceHex && activeEntry.category === 'audio' ? (
+                    <AudioEditor
+                      fileName={activeEntry.fileName}
+                      bytes={loadedBytes}
+                      onReplace={(newBytes, mimeType, note) =>
+                        onApplyPatch({
+                          path: activeEntry.path,
+                          kind: archive.entryMap.has(activeEntry.path) ? 'replaced' : 'added',
+                          data: newBytes,
+                          mimeType,
+                          note,
+                          updatedAt: Date.now(),
+                          originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
+                          newSize: newBytes.byteLength,
+                          category: 'audio',
+                        })
+                      }
+                    />
+                  ) : loadedBytes && isPlainTextView ? (
+                    <div className="flex h-full flex-col">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 px-4 py-2 dark:border-neutral-800">
+                        <div className="flex items-center gap-2 text-xs text-neutral-500 tabular-nums">
+                          <span>{lineCount} lines</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatBytes(textEncoder.encode(textDraft).byteLength)}</span>
+                          {textNotice && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-medium text-blue-600 dark:text-blue-400">{textNotice}</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {activeEntry.extension === 'json' && (
+                            <button
+                              type="button"
+                              onClick={handleFormatJson}
+                              className="rounded-md border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                            >
+                              Format JSON
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!textDirty}
+                            onClick={handleSaveText}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            Apply to APK
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex min-h-0 flex-1 overflow-auto font-mono text-[13px] leading-6">
+                        <div className="select-none border-r border-neutral-200 bg-neutral-50 px-3 py-3 text-right text-neutral-400 dark:border-neutral-800 dark:bg-neutral-900/50 tabular-nums">
+                          {Array.from({ length: lineCount }).map((_, idx) => (
+                            <div key={idx}>{idx + 1}</div>
+                          ))}
+                        </div>
+                        <textarea
+                          value={textDraft}
+                          onChange={(e) => {
+                            setTextDraft(e.target.value);
+                            setTextDirty(true);
+                          }}
+                          spellCheck={false}
+                          className="min-h-full flex-1 resize-none bg-transparent p-3 text-neutral-900 focus:outline-none dark:text-neutral-100"
+                        />
+                      </div>
+                    </div>
+                  ) : loadedBytes ? (
+                    <BinaryInspector
+                      fileName={activeEntry.fileName}
+                      filePath={activeEntry.path}
+                      bytes={loadedBytes}
+                      totalSize={activeEntry.uncompressedSize}
+                      isPartial={isPartial}
+                      onReplace={(newBytes, mimeType, note) =>
+                        onApplyPatch({
+                          path: activeEntry.path,
+                          kind: archive.entryMap.has(activeEntry.path) ? 'replaced' : 'added',
+                          data: newBytes,
+                          mimeType,
+                          note,
+                          updatedAt: Date.now(),
+                          originalSize: archive.entryMap.get(activeEntry.path)?.uncompressedSize,
+                          newSize: newBytes.byteLength,
+                          category: activeEntry.category,
+                        })
+                      }
+                      onDownloadFull={() => handleExportPath(activeEntry.path, false)}
+                      onRequestFullBytes={handleLoadFullBytes}
+                    />
+                  ) : null}
+                </div>
+              </>
+            )}
+          </main>
         )}
-      </main>
+      </div>
 
       {/* Create New Asset Modal */}
       {showNewModal && (

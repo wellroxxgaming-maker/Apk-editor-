@@ -105,7 +105,17 @@ export const STUDIO_PRESETS: PresetCatalogEntry[] = [
     defaultAnim: 'walk',
     description: 'Heavy industrial biped with cockpit chest, sensor eye, and hydraulic legs.',
   },
-  // Interiors / Ground Bases
+  // Interiors / Ground Bases & Full 3D Map
+  {
+    id: 'world_map_base',
+    label: 'Full 3D World Map',
+    category: 'interior',
+    defaultPrimary: '#3f3f46',
+    defaultSecondary: '#facc15',
+    defaultScale: 1,
+    defaultAnim: 'none',
+    description: 'Complete 3D Euro Truck world map with highway crossroad, logistics depot yard, fuel lane, and rest bay.',
+  },
   {
     id: 'highway_base',
     label: 'Highway Road Base',
@@ -146,7 +156,27 @@ export const STUDIO_PRESETS: PresetCatalogEntry[] = [
     defaultAnim: 'turntable',
     description: 'Circular raised display stage with recessed rim lighting and backdrop arch.',
   },
-  // Props
+  // Props, Cabin Screens & Sleeping Areas
+  {
+    id: 'sleeping_bunk',
+    label: 'Sleeper Bed / Rest Area',
+    category: 'prop',
+    defaultPrimary: '#2563eb',
+    defaultSecondary: '#f8fafc',
+    defaultScale: 1,
+    defaultAnim: 'none',
+    description: 'Trucker rest bunk with steel frame, padded mattress, pillow, blanket, and warm night reading lamp.',
+  },
+  {
+    id: 'cabin_screen',
+    label: 'Cabin Map+YouTube Screen',
+    category: 'prop',
+    defaultPrimary: '#0f172a',
+    defaultSecondary: '#2563eb',
+    defaultScale: 1,
+    defaultAnim: 'none',
+    description: 'Wide touchscreen display unit showing split-screen GPS navigation map and YouTube media player.',
+  },
   {
     id: 'fuel_station',
     label: 'Fuel Pump Canopy',
@@ -307,6 +337,165 @@ function createYardTexture(baseHex: string, lineHex: string, maxAnisotropy: numb
   return tex;
 }
 
+function createCabinScreenTexture(
+  mode: 'map' | 'youtube' | 'split',
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(0, 0, 512, 256);
+
+  const drawMapPane = (x: number, w: number) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x + 8, 8, w - 16, 240);
+    ctx.clip();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(x + 8, 8, w - 16, 240);
+    // City blocks & highway route
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 6;
+    for (let gx = x; gx < x + w; gx += 42) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, 256);
+      ctx.stroke();
+    }
+    for (let gy = 0; gy < 256; gy += 42) {
+      ctx.beginPath();
+      ctx.moveTo(x, gy);
+      ctx.lineTo(x + w, gy);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(x + 28, 224);
+    ctx.lineTo(x + w * 0.48, 128);
+    ctx.lineTo(x + w * 0.78, 42);
+    ctx.stroke();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.48, 128, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText('GPS ROUTE', x + 22, 34);
+    ctx.restore();
+  };
+
+  const drawYouTubePane = (x: number, w: number) => {
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(x + 8, 8, w - 16, 240);
+    ctx.fillStyle = '#dc2626';
+    const rw = Math.min(92, w * 0.34);
+    ctx.fillRect(x + w / 2 - rw / 2, 78, rw, 58);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(x + w / 2 - 12, 92);
+    ctx.lineTo(x + w / 2 + 18, 107);
+    ctx.lineTo(x + w / 2 - 12, 122);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#e4e4e7';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText('YouTube Media', x + 22, 34);
+    ctx.fillStyle = '#3f3f46';
+    ctx.fillRect(x + 24, 186, w - 48, 8);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(x + 24, 186, (w - 48) * 0.56, 8);
+  };
+
+  if (mode === 'map') {
+    drawMapPane(0, 512);
+  } else if (mode === 'youtube') {
+    drawYouTubePane(0, 512);
+  } else {
+    drawMapPane(0, 256);
+    drawYouTubePane(256, 256);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, maxAnisotropy);
+  return tex;
+}
+
+function createWorldMapTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d')!;
+
+  // Countryside grass field background
+  ctx.fillStyle = '#3f6212';
+  ctx.fillRect(0, 0, 1024, 1024);
+
+  for (let i = 0; i < 6000; i++) {
+    const x = (i * 97) % 1024;
+    const y = (i * 193) % 1024;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.06)';
+    ctx.fillRect(x, y, 3, 3);
+  }
+
+  // Logistics depot concrete pad (center-west)
+  ctx.fillStyle = '#52525b';
+  ctx.fillRect(140, 250, 320, 520);
+  ctx.strokeStyle = '#e4e4e7';
+  ctx.lineWidth = 4;
+  for (let y = 300; y <= 700; y += 80) {
+    ctx.strokeRect(165, y, 120, 56);
+  }
+
+  // Truck Stop Rest & Fuel bay (east)
+  ctx.fillStyle = '#4b5563';
+  ctx.fillRect(600, 290, 270, 440);
+  ctx.strokeStyle = '#fbbf24';
+  ctx.strokeRect(630, 330, 210, 160);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(650, 540, 170, 110);
+
+  // North-South Main Euro Highway
+  ctx.fillStyle = '#27272a';
+  ctx.fillRect(468, 0, 128, 1024);
+  // East-West Cross Highway
+  ctx.fillRect(0, 448, 1024, 128);
+
+  // Road edge lines
+  ctx.fillStyle = '#f4f4f5';
+  ctx.fillRect(474, 0, 5, 1024);
+  ctx.fillRect(585, 0, 5, 1024);
+  ctx.fillRect(0, 454, 1024, 5);
+  ctx.fillRect(0, 565, 1024, 5);
+
+  // Dashed lane lines
+  ctx.fillStyle = '#facc15';
+  for (let y = 12; y < 1024; y += 56) {
+    if (y < 436 || y > 584) ctx.fillRect(529, y, 6, 30);
+  }
+  for (let x = 12; x < 1024; x += 56) {
+    if (x < 456 || x > 604) ctx.fillRect(x, 509, 30, 6);
+  }
+
+  // Intersection roundabout circle
+  ctx.fillStyle = '#3f3f46';
+  ctx.beginPath();
+  ctx.arc(532, 512, 96, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#4d7c0f';
+  ctx.beginPath();
+  ctx.arc(532, 512, 34, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, maxAnisotropy);
+  return tex;
+}
+
 function buildWheel(radius: number, width: number, rimColor: string): THREE.Group {
   const wheel = new THREE.Group();
   wheel.userData.animRole = 'wheel';
@@ -346,7 +535,11 @@ function buildWheel(radius: number, width: number, rimColor: string): THREE.Grou
   return wheel;
 }
 
-function buildEuroTruck(cfg: StudioSceneObject, isSoftwareGl: boolean): THREE.Group {
+function buildEuroTruck(
+  cfg: StudioSceneObject,
+  isSoftwareGl: boolean,
+  maxAnisotropy: number,
+): THREE.Group {
   const root = new THREE.Group();
   const bodyWrap = new THREE.Group();
   bodyWrap.userData.animRole = 'body';
@@ -370,11 +563,12 @@ function buildEuroTruck(cfg: StudioSceneObject, isSoftwareGl: boolean): THREE.Gr
     metalness: 0.94,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0f172a,
+    color: 0x1e293b,
     roughness: 0.06,
     metalness: 0.1,
     transparent: true,
-    opacity: isSoftwareGl ? 0.56 : 0.78,
+    opacity: isSoftwareGl ? 0.34 : 0.38,
+    depthWrite: false,
   });
   const headMat = new THREE.MeshStandardMaterial({
     color: 0xfefce8,
@@ -408,12 +602,75 @@ function buildEuroTruck(cfg: StudioSceneObject, isSoftwareGl: boolean): THREE.Gr
   hitch.position.set(0, 0.88, -1.55);
   bodyWrap.add(hitch);
 
-  // Tall Euro Cab-Over Cabin
-  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.38, 2.15, 2.25), paintMat);
-  cab.position.set(0, 1.98, 1.35);
-  cab.castShadow = true;
-  cab.receiveShadow = true;
-  bodyWrap.add(cab);
+  // Open-window Euro Cab-Over Shell (Floor, Lower Cab, Pillars, Back Wall, Roof) so Interior is clearly visible!
+  const cabFloor = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.85, 2.25), paintMat);
+  cabFloor.position.set(0, 1.34, 1.35);
+  cabFloor.castShadow = true;
+  cabFloor.receiveShadow = true;
+  bodyWrap.add(cabFloor);
+
+  const cabBack = new THREE.Mesh(new THREE.BoxGeometry(2.38, 1.3, 0.16), paintMat);
+  cabBack.position.set(0, 2.4, 0.3);
+  cabBack.castShadow = true;
+  bodyWrap.add(cabBack);
+
+  const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.16, 2.25), paintMat);
+  cabRoof.position.set(0, 2.98, 1.35);
+  cabRoof.castShadow = true;
+  bodyWrap.add(cabRoof);
+
+  // Cab front pillars
+  [-1.12, 1.12].forEach((x) => {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.2, 0.16), trimMat);
+    pillar.position.set(x, 2.34, 2.39);
+    bodyWrap.add(pillar);
+    const backPillar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.2, 0.72), paintMat);
+    backPillar.position.set(x, 2.34, 0.72);
+    bodyWrap.add(backPillar);
+  });
+
+  // Interior Details inside Cab (Dashboard, Steering Wheel, Driver Seat, Split-Screen Infotainment, Sleeper Bunk Bed)
+  const interiorMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.78, metalness: 0.15 });
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.36, 0.44), interiorMat);
+  dash.position.set(0, 1.9, 2.18);
+  bodyWrap.add(dash);
+
+  const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.03, 10, 24), trimMat);
+  wheelRim.position.set(-0.56, 2.12, 1.95);
+  wheelRim.rotation.x = 0.55;
+  bodyWrap.add(wheelRim);
+
+  const seatBase = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.24, 0.54), interiorMat);
+  seatBase.position.set(-0.56, 1.88, 1.55);
+  bodyWrap.add(seatBase);
+  const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 0.14), interiorMat);
+  seatBack.position.set(-0.56, 2.28, 1.32);
+  bodyWrap.add(seatBack);
+
+  // Live Cabin Infotainment Screen (reflects Map / YouTube / Split mode)
+  const screenMode = cfg.cabinConfig?.screenMode || 'split';
+  const screenTex = createCabinScreenTexture(screenMode, maxAnisotropy);
+  const screenMat = new THREE.MeshStandardMaterial({
+    map: screenTex,
+    emissive: 0xffffff,
+    emissiveMap: screenTex,
+    emissiveIntensity: 0.9,
+    roughness: 0.15,
+  });
+  const dashScreen = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.34, 0.05), screenMat);
+  dashScreen.position.set(0.12, 2.14, 2.02);
+  dashScreen.rotation.y = -0.18;
+  bodyWrap.add(dashScreen);
+
+  // Built-in Rear Sleeper Bunk Bed + Pillow inside Cab
+  const mattressMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.85, metalness: 0.05 });
+  const pillowMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 });
+  const bunkMattress = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.18, 0.68), mattressMat);
+  bunkMattress.position.set(0, 1.86, 0.74);
+  bodyWrap.add(bunkMattress);
+  const bunkPillow = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.1, 0.44), pillowMat);
+  bunkPillow.position.set(-0.76, 1.98, 0.74);
+  bodyWrap.add(bunkPillow);
 
   // Aerodynamic roof wind deflector
   const spoiler = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.55, 1.35), paintMat);
@@ -424,7 +681,7 @@ function buildEuroTruck(cfg: StudioSceneObject, isSoftwareGl: boolean): THREE.Gr
 
   // Sun visor strip over windshield
   const visor = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.18, 0.24), trimMat);
-  visor.position.set(0, 2.74, 2.5);
+  visor.position.set(0, 2.86, 2.5);
   bodyWrap.add(visor);
 
   // Roof marker LEDs
@@ -435,15 +692,15 @@ function buildEuroTruck(cfg: StudioSceneObject, isSoftwareGl: boolean): THREE.Gr
   });
 
   // Wide panoramic windshield + side windows
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.92, 0.08), glassMat);
-  windshield.position.set(0, 2.22, 2.48);
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.02, 0.06), glassMat);
+  windshield.position.set(0, 2.34, 2.47);
   bodyWrap.add(windshield);
-  [-1.2, 1.2].forEach((x) => {
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 1.15), glassMat);
-    win.position.set(x, 2.22, 1.72);
+  [-1.19, 1.19].forEach((x) => {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.98, 1.24), glassMat);
+    win.position.set(x, 2.34, 1.7);
     bodyWrap.add(win);
     const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.52, 0.12), trimMat);
-    mirror.position.set(x * 1.14, 2.16, 2.38);
+    mirror.position.set(x * 1.14, 2.24, 2.38);
     bodyWrap.add(mirror);
   });
 
@@ -1008,6 +1265,62 @@ function buildCharacter(cfg: StudioSceneObject): THREE.Group {
 function buildInterior(cfg: StudioSceneObject, maxAnisotropy: number): THREE.Group {
   const root = new THREE.Group();
 
+  if (cfg.presetId === 'world_map_base') {
+    const worldTex = createWorldMapTexture(maxAnisotropy);
+    const worldMat = new THREE.MeshStandardMaterial({
+      map: worldTex,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    const terrain = new THREE.Mesh(new THREE.BoxGeometry(36, 0.22, 36), worldMat);
+    terrain.position.set(0, -0.11, 0);
+    terrain.receiveShadow = true;
+    root.add(terrain);
+
+    // Depot Warehouse Roof / Loading Dock block
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0xe4e4e7, roughness: 0.72, metalness: 0.12 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.45, metalness: 0.4 });
+    const warehouse = new THREE.Mesh(new THREE.BoxGeometry(6.5, 3.6, 10.5), wallMat);
+    warehouse.position.set(-12.5, 1.8, -5.5);
+    warehouse.castShadow = true;
+    warehouse.receiveShadow = true;
+    root.add(warehouse);
+    const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(6.7, 0.35, 10.7), trimMat);
+    roofTrim.position.set(-12.5, 3.65, -5.5);
+    root.add(roofTrim);
+
+    // Rest Bay / Motel Sleep Stop awning on East side
+    const restRoof = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.35, 7.2), trimMat);
+    restRoof.position.set(11.5, 3.2, 6.2);
+    restRoof.castShadow = true;
+    root.add(restRoof);
+    [8.9, 14.1].forEach((px) => {
+      [3.1, 9.3].forEach((pz) => {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.2, 12), wallMat);
+        col.position.set(px, 1.6, pz);
+        col.castShadow = true;
+        root.add(col);
+      });
+    });
+
+    // Highway perimeter trees
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.8 });
+    [
+      [-15, -15], [-10, 14], [14, -14], [15, -6], [-15, 8], [8, 15],
+    ].forEach(([tx, tz]) => {
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 1.2, 8), trunkMat);
+      tr.position.set(tx, 0.6, tz);
+      tr.castShadow = true;
+      root.add(tr);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.8, 8), leafMat);
+      cone.position.set(tx, 2.3, tz);
+      cone.castShadow = true;
+      root.add(cone);
+    });
+    return root;
+  }
+
   if (cfg.presetId === 'highway_base') {
     const roadTex = createRoadTexture(cfg.primaryColor, cfg.secondaryColor, maxAnisotropy);
     const roadMat = new THREE.MeshStandardMaterial({
@@ -1116,8 +1429,94 @@ function buildInterior(cfg: StudioSceneObject, maxAnisotropy: number): THREE.Gro
   return root;
 }
 
-function buildProp(cfg: StudioSceneObject): THREE.Group {
+function buildProp(cfg: StudioSceneObject, maxAnisotropy: number): THREE.Group {
   const root = new THREE.Group();
+
+  if (cfg.presetId === 'sleeping_bunk') {
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.55, metalness: 0.45 });
+    const mattressMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(cfg.primaryColor),
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+    const linenMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(cfg.secondaryColor),
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    const lampGlow = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xfacc15,
+      emissiveIntensity: Math.max(0.6, cfg.emissiveIntensity * 2.2),
+    });
+
+    // Platform legs + frame
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 2.22), frameMat);
+    frame.position.set(0, 0.34, 0);
+    frame.castShadow = true;
+    root.add(frame);
+    [
+      [-0.5, -0.98], [0.5, -0.98], [-0.5, 0.98], [0.5, 0.98],
+    ].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.08), frameMat);
+      leg.position.set(lx, 0.17, lz);
+      root.add(leg);
+    });
+
+    // Padded mattress + headboard + pillow + blanket
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.2, 2.12), mattressMat);
+    mattress.position.set(0, 0.52, 0);
+    mattress.castShadow = true;
+    mattress.receiveShadow = true;
+    root.add(mattress);
+
+    const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.65, 0.1), frameMat);
+    headboard.position.set(0, 0.72, -1.06);
+    headboard.castShadow = true;
+    root.add(headboard);
+
+    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.42), linenMat);
+    pillow.position.set(0, 0.68, -0.74);
+    root.add(pillow);
+
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.1, 0.1), lampGlow);
+    lamp.position.set(0, 0.96, -0.98);
+    lamp.userData.animRole = 'beacon';
+    root.add(lamp);
+    return root;
+  }
+
+  if (cfg.presetId === 'cabin_screen') {
+    const bezelMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(cfg.primaryColor),
+      roughness: 0.35,
+      metalness: 0.65,
+    });
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.5, metalness: 0.7 });
+    const screenTex = createCabinScreenTexture(cfg.cabinConfig?.screenMode || 'split', maxAnisotropy);
+    const displayMat = new THREE.MeshStandardMaterial({
+      map: screenTex,
+      emissive: 0xffffff,
+      emissiveMap: screenTex,
+      emissiveIntensity: 0.95,
+      roughness: 0.15,
+    });
+
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.65), standMat);
+    base.position.set(0, 0.04, 0);
+    root.add(base);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.55, 14), standMat);
+    neck.position.set(0, 0.35, -0.1);
+    root.add(neck);
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.96, 0.09), bezelMat);
+    bezel.position.set(0, 0.95, 0);
+    bezel.castShadow = true;
+    root.add(bezel);
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.74, 0.85), displayMat);
+    panel.position.set(0, 0.95, 0.05);
+    root.add(panel);
+    return root;
+  }
 
   if (cfg.presetId === 'fuel_station') {
     const canopyMat = new THREE.MeshStandardMaterial({
@@ -1269,7 +1668,7 @@ export function buildProceduralAsset(
   let group: THREE.Group;
   switch (cfg.presetId) {
     case 'euro_truck':
-      group = buildEuroTruck(cfg, options.isSoftwareGl);
+      group = buildEuroTruck(cfg, options.isSoftwareGl, options.maxAnisotropy);
       break;
     case 'cargo_trailer':
       group = buildCargoTrailer(cfg);
@@ -1291,6 +1690,7 @@ export function buildProceduralAsset(
     case 'mech_scout':
       group = buildCharacter(cfg);
       break;
+    case 'world_map_base':
     case 'highway_base':
     case 'asphalt_yard':
     case 'loft_garage':
@@ -1298,7 +1698,7 @@ export function buildProceduralAsset(
       group = buildInterior(cfg, options.maxAnisotropy);
       break;
     default:
-      group = buildProp(cfg);
+      group = buildProp(cfg, options.maxAnisotropy);
       break;
   }
 
@@ -1339,17 +1739,17 @@ export function disposeGroup(obj: THREE.Object3D): void {
 export function createInitialSceneObjects(): StudioSceneObject[] {
   return [
     {
-      id: 'obj-yard-1',
-      name: 'Truck Yard Base',
+      id: 'obj-world-map-1',
+      name: 'Full 3D World Map',
       category: 'interior',
-      presetId: 'asphalt_yard',
+      presetId: 'world_map_base',
       position: [0, 0, 0],
       rotation: [0, 0, 0],
       scale: 1,
-      primaryColor: '#52525b',
-      secondaryColor: '#e4e4e7',
-      roughness: 0.85,
-      metalness: 0.06,
+      primaryColor: '#3f3f46',
+      secondaryColor: '#facc15',
+      roughness: 0.9,
+      metalness: 0.04,
       emissiveIntensity: 0.4,
       animation: 'none',
       animationSpeed: 1,
@@ -1373,6 +1773,13 @@ export function createInitialSceneObjects(): StudioSceneObject[] {
       animationSpeed: 1,
       animationAmplitude: 0.6,
       visible: true,
+      cabinConfig: {
+        screenMode: 'split',
+        youtubeUrl: 'https://www.youtube.com/embed/jfKfPfyJRdk',
+        mapRegion: 'Munich — Berlin Highway',
+        audioPreset: 'diesel_v8',
+        controlScheme: 'steering_pedals',
+      },
     },
     {
       id: 'obj-trailer-1',
@@ -1393,11 +1800,29 @@ export function createInitialSceneObjects(): StudioSceneObject[] {
       visible: true,
     },
     {
+      id: 'obj-sleeper-1',
+      name: 'Sleeper Bed / Rest Area',
+      category: 'prop',
+      presetId: 'sleeping_bunk',
+      position: [4.2, 0, 1.4],
+      rotation: [0, 0, 0],
+      scale: 1,
+      primaryColor: '#2563eb',
+      secondaryColor: '#f8fafc',
+      roughness: 0.75,
+      metalness: 0.15,
+      emissiveIntensity: 0.8,
+      animation: 'pulse',
+      animationSpeed: 1,
+      animationAmplitude: 0.6,
+      visible: true,
+    },
+    {
       id: 'obj-driver-1',
       name: 'Truck Driver',
       category: 'character',
       presetId: 'street_racer',
-      position: [2.8, 0, 3.6],
+      position: [2.4, 0, 3.6],
       rotation: [0, -35, 0],
       scale: 1,
       primaryColor: '#18181b',

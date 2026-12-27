@@ -89,9 +89,23 @@ export type AnimationPreset =
   | 'drive'
   | 'walk'
   | 'pulse'
-  | 'wave';
+  | 'wave'
+  | 'sleep'
+  | 'sit';
 
 export type LightingPreset = 'studio' | 'sunset' | 'showroom';
+
+export type CabinScreenMode = 'map' | 'youtube' | 'split';
+
+export interface VehicleCabinConfig {
+  screenMode: CabinScreenMode;
+  youtubeUrl: string;
+  mapRegion: string;
+  audioPreset: 'diesel_v8' | 'air_horn' | 'turbo_whine' | 'custom_audio';
+  audioFilePath?: string;
+  controlScheme: 'steering_pedals' | 'touch_arrows' | 'gamepad_wasd';
+  customControlMap?: string;
+}
 
 export interface StudioSceneObject {
   id: string;
@@ -110,6 +124,7 @@ export interface StudioSceneObject {
   animationSpeed: number;
   animationAmplitude: number;
   visible: boolean;
+  cabinConfig?: VehicleCabinConfig;
 }
 
 export interface TemplateItem {

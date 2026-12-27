@@ -352,3 +352,146 @@ export function buildHexDump(bytes: Uint8Array, baseOffset = 0, maxBytes = 2048)
 
   return lines.join('\n');
 }
+
+export interface EmbeddedImageHit {
+  offset: number;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  ext: 'png' | 'jpg' | 'webp';
+  bytes: Uint8Array;
+}
+
+export interface ScannedAssetReport {
+  images: EmbeddedImageHit[];
+  assetPaths: string[];
+}
+
+/**
+ * Scans loaded binary bytes (such as UnityFS bundles, .assets, or data chunks)
+ * for embedded uncompressed PNG/JPEG/WebP image blocks and readable asset paths.
+ */
+export function scanEmbeddedMedia(bytes: Uint8Array, maxImages = 24): ScannedAssetReport {
+  const images: EmbeddedImageHit[] = [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const len = bytes.byteLength;
+
+  let i = 0;
+  while (i + 16 < len && images.length < maxImages) {
+    // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      bytes[i] === 0x89 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x4e &&
+      bytes[i + 3] === 0x47 &&
+      bytes[i + 4] === 0x0d &&
+      bytes[i + 5] === 0x0a &&
+      bytes[i + 6] === 0x1a &&
+      bytes[i + 7] === 0x0a
+    ) {
+      let ptr = i + 8;
+      let validEnd = -1;
+      while (ptr + 12 <= len) {
+        const chunkLen = view.getUint32(ptr, false);
+        const type =
+          String.fromCharCode(bytes[ptr + 4], bytes[ptr + 5], bytes[ptr + 6], bytes[ptr + 7]);
+        const nextPtr = ptr + 12 + chunkLen;
+        if (nextPtr > len || chunkLen > 32 * 1024 * 1024) break;
+        if (type === 'IEND') {
+          validEnd = nextPtr;
+          break;
+        }
+        ptr = nextPtr;
+      }
+      if (validEnd > i + 32) {
+        images.push({
+          offset: i,
+          mime: 'image/png',
+          ext: 'png',
+          bytes: bytes.slice(i, validEnd),
+        });
+        i = validEnd;
+        continue;
+      }
+    }
+
+    // JPEG signature: FF D8 FF (E0/E1/DB/EE)
+    if (
+      bytes[i] === 0xff &&
+      bytes[i + 1] === 0xd8 &&
+      bytes[i + 2] === 0xff &&
+      (bytes[i + 3] === 0xe0 || bytes[i + 3] === 0xe1 || bytes[i + 3] === 0xdb || bytes[i + 3] === 0xee)
+    ) {
+      let j = i + 4;
+      const maxSearch = Math.min(len - 1, i + 8 * 1024 * 1024);
+      let endPos = -1;
+      while (j < maxSearch) {
+        if (bytes[j] === 0xff && bytes[j + 1] === 0xd9) {
+          endPos = j + 2;
+          break;
+        }
+        j++;
+      }
+      if (endPos > i + 256) {
+        images.push({
+          offset: i,
+          mime: 'image/jpeg',
+          ext: 'jpg',
+          bytes: bytes.slice(i, endPos),
+        });
+        i = endPos;
+        continue;
+      }
+    }
+
+    // WEBP signature: RIFF <len> WEBP
+    if (
+      bytes[i] === 0x52 &&
+      bytes[i + 1] === 0x49 &&
+      bytes[i + 2] === 0x46 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 8] === 0x57 &&
+      bytes[i + 9] === 0x45 &&
+      bytes[i + 10] === 0x42 &&
+      bytes[i + 11] === 0x50
+    ) {
+      const riffSize = view.getUint32(i + 4, true) + 8;
+      if (riffSize > 32 && i + riffSize <= len) {
+        images.push({
+          offset: i,
+          mime: 'image/webp',
+          ext: 'webp',
+          bytes: bytes.slice(i, i + riffSize),
+        });
+        i += riffSize;
+        continue;
+      }
+    }
+
+    i++;
+  }
+
+  // Scan printable ASCII asset references (textures, prefabs, scenes, audio, materials)
+  const pathSet = new Set<string>();
+  const sampleLimit = Math.min(len, 4 * 1024 * 1024);
+  let cur = '';
+  for (let k = 0; k < sampleLimit; k++) {
+    const ch = bytes[k];
+    if (ch >= 32 && ch <= 126) {
+      if (cur.length < 180) cur += String.fromCharCode(ch);
+    } else {
+      if (
+        cur.length >= 6 &&
+        /\.(png|jpg|jpeg|webp|tga|wav|ogg|mp3|prefab|mat|asset|unity|shader|glb|fbx|json|xml)$/i.test(cur)
+      ) {
+        const cleaned = cur.replace(/^[^a-zA-Z0-9_./-]+/, '');
+        if (cleaned.length >= 5) pathSet.add(cleaned);
+        if (pathSet.size >= 120) break;
+      }
+      cur = '';
+    }
+  }
+
+  return {
+    images,
+    assetPaths: Array.from(pathSet),
+  };
+}

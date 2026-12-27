@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Package, RotateCcw, Terminal, Trash2 } from 'lucide-react';
+import { CheckCircle2, Download, Package, RotateCcw, Share2, Terminal, Trash2 } from 'lucide-react';
 import { FilePatch, LoadedArchive } from '../types/workspace';
 import {
   BuildProgress,
   buildPatchPackZip,
   formatBytes,
   rebuildApkArchive,
-  triggerBlobDownload,
+  saveBlobWithPickerOrDownload,
+  shareBlobToDeviceStorage,
 } from '../lib/zipEngine';
 
 interface BuildWorkspaceProps {
@@ -36,6 +37,7 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
     name: string;
     alignedCount: number;
     verified: boolean;
+    blob: Blob;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,16 +74,19 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
         alignEntries,
         onProgress: setProgress,
       });
-      triggerBlobDownload(result.blob, targetName);
+      await saveBlobWithPickerOrDownload(result.blob, targetName);
       setLastResult({
         size: result.outputSize,
         count: result.entryCount,
         name: targetName,
         alignedCount: result.alignedCount,
         verified: result.verified,
+        blob: result.blob,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'APK rebuild failed.');
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'APK rebuild failed.');
+      }
     } finally {
       setBuilding(false);
     }
@@ -92,7 +97,10 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
     setBuilding(true);
     try {
       const blob = await buildPatchPackZip(patches);
-      triggerBlobDownload(blob, `${archive.fileName.replace(/\.[^.]+$/, '')}-patch-pack.zip`);
+      await saveBlobWithPickerOrDownload(
+        blob,
+        `${archive.fileName.replace(/\.[^.]+$/, '')}-patch-pack.zip`,
+      );
     } finally {
       setBuilding(false);
     }
@@ -257,12 +265,22 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
             )}
 
             {lastResult && (
-              <div className="flex items-start gap-2 rounded-lg border border-green-200 bg-green-50 p-3 text-xs text-green-800 dark:border-green-900/60 dark:bg-green-950/30 dark:text-green-300">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <div>
-                  Built <strong>{lastResult.name}</strong> ({lastResult.count.toLocaleString()} entries, {formatBytes(lastResult.size)}, {lastResult.alignedCount} aligned).{' '}
-                  {lastResult.verified ? 'Central Directory verified.' : 'Check archive before signing.'}
+              <div className="space-y-2 rounded-lg border border-green-200 bg-green-50 p-3 text-xs text-green-800 dark:border-green-900/60 dark:bg-green-950/30 dark:text-green-300">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div>
+                    Built <strong>{lastResult.name}</strong> ({lastResult.count.toLocaleString()} entries, {formatBytes(lastResult.size)}, {lastResult.alignedCount} aligned).{' '}
+                    {lastResult.verified ? 'Central Directory verified.' : 'Check archive before signing.'}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => shareBlobToDeviceStorage(lastResult.blob, lastResult.name)}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-green-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-800"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Save / Share to Internal Storage
+                </button>
               </div>
             )}
 
@@ -350,7 +368,7 @@ export const BuildWorkspace: React.FC<BuildWorkspaceProps> = ({
                 Sign APK for Android Installation
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
-                Rebuilt APKs are already aligned in-browser. Sign with your own keystore before installing on an Android device (or use GitHub Actions workflow `.github/workflows/android-apk.yml` to build the ApkForge Android app itself):
+                Rebuilt APKs are already aligned in-browser. Sign with your own keystore before installing on an Android device (or use GitHub Actions workflow `.github/workflows/build.yml` to build the ApkForge Android app itself):
               </p>
               <pre className="mt-2.5 overflow-x-auto rounded-md border border-neutral-200 bg-white p-3 font-mono text-[11px] leading-relaxed text-neutral-800 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200">
 {`keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias app

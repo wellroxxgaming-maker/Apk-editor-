@@ -983,10 +983,66 @@ export function triggerBlobDownload(blob: Blob, fileName: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   setTimeout(() => {
-    document.body.removeChild(a);
+    if (a.parentNode) document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  }, 500);
+  }, 20000);
+}
+
+export async function saveBlobWithPickerOrDownload(
+  blob: Blob,
+  fileName: string,
+): Promise<'picker' | 'download'> {
+  const win = window as unknown as {
+    showSaveFilePicker?: (opts: {
+      suggestedName?: string;
+    }) => Promise<{
+      createWritable: () => Promise<{
+        write: (data: Blob) => Promise<void>;
+        close: () => Promise<void>;
+      }>;
+    }>;
+  };
+  if (typeof win.showSaveFilePicker === 'function') {
+    try {
+      const handle = await win.showSaveFilePicker({ suggestedName: fileName });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return 'picker';
+    } catch (err) {
+      // If user explicitly cancelled picker, rethrow; otherwise fallback to standard download
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+    }
+  }
+  triggerBlobDownload(blob, fileName);
+  return 'download';
+}
+
+export async function shareBlobToDeviceStorage(blob: Blob, fileName: string): Promise<boolean> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') return false;
+  try {
+    const file = new File([blob], fileName, {
+      type: blob.type || 'application/octet-stream',
+    });
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+      return false;
+    }
+    await navigator.share({
+      title: fileName,
+      files: [file],
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return true;
+    }
+    return false;
+  }
 }
